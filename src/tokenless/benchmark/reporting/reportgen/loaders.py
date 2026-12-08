@@ -10,7 +10,10 @@ from .model import ReportError, Row, count, digest, number, read_json
 
 def latency(value, scale=1):
     value = number(value)
-    return [value * scale] if value is not None and value >= 0 else []
+    if value is None or value < 0:
+        return []
+    milliseconds = number(value * scale)
+    return [milliseconds] if milliseconds is not None else []
 
 
 def facts(value):
