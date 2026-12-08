@@ -56,11 +56,11 @@ def _candidate_lines(summary: object) -> list[str] | None:
                 width=MAX_POLICY_WIDTH,
                 initial_indent=POLICY_INDENT if rows else "Requested permissions: ",
                 subsequent_indent=POLICY_INDENT,
-                break_long_words=False,
+                break_long_words=True,
                 break_on_hyphens=False,
             )
         )
-    return rows if rows and all(len(row) <= MAX_POLICY_WIDTH for row in rows) else None
+    return rows or None
 
 
 def _candidate_notice(policy: str, summary: object) -> str:

@@ -140,7 +140,29 @@ def test_candidate_summary_wraps_inside_the_card_width(
     assert all(len(line) <= bridge.MAX_POLICY_WIDTH for line in block)
 
 
-@pytest.mark.parametrize("summary", [None, [], ["file.read bad\nline"], ["x" * 90]])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [([], []), (["file.read docs/README.md"], []), ([], ["process.spawn make"])],
+)
+def test_long_candidate_target_keeps_the_full_summary(
+    before: list[str], after: list[str]
+) -> None:
+    policy = 'permit(principal, action == SecCore::Action::"file.read", resource);'
+    target = "out/" + "a" * 76 + ".log"
+    summary = [*before, f"file.write {target}", *after]
+    notice = bridge._candidate_notice(policy, summary)
+    first, *rows = notice.splitlines()
+
+    first_target = before[0] if before else "file.write "
+    assert first.startswith(f"Requested permissions: {first_target}")
+    assert all(line.startswith(bridge.POLICY_INDENT) for line in rows)
+    assert all(len(line) <= bridge.MAX_POLICY_WIDTH for line in [first, *rows])
+    assert target in "".join(line.strip() for line in [first, *rows])
+    if after:
+        assert rows[-1].strip() == after[0]
+
+
+@pytest.mark.parametrize("summary", [None, [], ["file.read bad\nline"]])
 def test_unavailable_candidate_summary_keeps_the_plain_notice(
     dynamic: dict[str, str], monkeypatch: pytest.MonkeyPatch, summary: object
 ) -> None:
