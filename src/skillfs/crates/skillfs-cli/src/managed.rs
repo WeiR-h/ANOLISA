@@ -286,10 +286,25 @@ pub struct ManagedPaths {
     pub mount_config: PathBuf,
 }
 
+// A concurrent fork can retain the same open file description until exec.
+// End the claim at the end of the client operation, even in that window.
+struct ManagedClaim(std::fs::File);
+
+impl Drop for ManagedClaim {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: the guard still owns this file until drop returns.
+        if unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) } != 0 {
+            warn!(error = %std::io::Error::last_os_error(), "could not release managed claim");
+        }
+    }
+}
+
 impl ManagedPaths {
     // Every client opens the same inode. Leave the empty lock file in place
     // so concurrent callers cannot acquire locks on two generations of it.
-    fn claim(&self) -> Result<std::fs::File, Box<dyn Error>> {
+    fn claim(&self) -> Result<ManagedClaim, Box<dyn Error>> {
         use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
         let path = self.state.with_extension("lock");
         let file = std::fs::OpenOptions::new()
@@ -308,7 +323,7 @@ impl ManagedPaths {
             )
             .into());
         }
-        Ok(file)
+        Ok(ManagedClaim(file))
     }
 
     fn listing(&self) -> PathBuf {
@@ -1806,8 +1821,15 @@ mod tests {
         let runtime = tempfile::tempdir().unwrap();
         let paths = ManagedPaths::in_directory(runtime.path(), "mount");
         let claim = paths.claim().unwrap();
+        // A duplicate shares the open file description just like a descriptor
+        // inherited between fork and exec, without relying on scheduling.
+        let inherited = claim.0.try_clone().expect("duplicate claim file");
         assert!(paths.claim().is_err());
         drop(claim);
+        let next = paths.claim().expect("claim released before exec");
+        drop(inherited);
+        assert!(paths.claim().is_err());
+        drop(next);
         assert!(paths.claim().is_ok());
     }
 
