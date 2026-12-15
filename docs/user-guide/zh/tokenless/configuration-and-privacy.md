@@ -68,7 +68,9 @@ Tokenless 写入配置文件时会把权限限制为 `0600`。手动创建文件
 chmod 600 ~/.tokenless/config.json
 ```
 
-`stats` 子命令只修改 `stats_enabled`：
+`stats status` 显示实际生效的设置。`stats enable` 和 `stats disable` 只修改顶层的
+`stats_enabled` 字段。新建的文件只包含这一项。如果文件无法读取、内容不是 JSON 对象，
+或顶层重复定义了该字段，命令会在写入前报错退出。请检查文件权限和 JSON 内容后重试。
 
 ```bash
 tokenless stats status

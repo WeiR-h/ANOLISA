@@ -68,7 +68,10 @@ When Tokenless writes the configuration, it restricts the mode to `0600`. Confir
 chmod 600 ~/.tokenless/config.json
 ```
 
-The `stats` subcommands change only `stats_enabled`:
+`stats status` reads the effective settings. `stats enable` and `stats disable` change
+only the top-level `stats_enabled` field. A new file contains only this field.
+If the file is unreadable, is not a JSON object, or repeats this key, the command
+exits with an error before writing. Check file access and fix the JSON before retrying.
 
 ```bash
 tokenless stats status

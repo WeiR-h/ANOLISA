@@ -1492,44 +1492,88 @@ fn run_command_stats_disable_preserves_explicit_retention_opt_out() {
 }
 
 #[test]
-fn stats_persist_snapshot_enable_keeps_file_compression_and_sls() {
-    // A/B dry-run sets TOKENLESS_COMPRESSION_ENABLED=0 in the process, but
-    // `stats enable` must write the on-disk compression/SLS values, not the
-    // session overrides.
-    let file = TokenlessConfig {
-        stats_enabled: false,
-        sls_enabled: true,
-        compression_enabled: true,
-        stats_retention_days: Some(30),
-        stats_text_retention_days: Some(7),
-        ..TokenlessConfig::default()
-    };
-    let persisted = stats_persist_snapshot(file, true);
-    assert!(persisted.stats_enabled);
-    assert!(persisted.sls_enabled);
-    assert!(persisted.compression_enabled);
-    assert_eq!(persisted.stats_retention_days, Some(30));
-    assert_eq!(persisted.stats_text_retention_days, Some(7));
+fn stats_toggle_edits_only_the_top_level_value() {
+    let input = r#"{
+  "note": "a comma, a brace } and \"stats_enabled\":false",
+  "future": {"stats_enabled":false,"id":18446744073709551617},
+  "exclude_commands": "cargo xtask",
+  "stats\u005fenabled": ["old", true],
+  "sls_enabled": false, "compression_enabled": false
+}"#;
+    let guard = PersistConfigGuard::with_file_and_env(input, "0", "1", "1");
+    for (cmd, value) in [
+        (StatsCommands::Enable, "true"),
+        (StatsCommands::Disable, "false"),
+    ] {
+        run_command(Commands::Stats(cmd)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&guard.path).unwrap(),
+            input.replace(r#"["old", true]"#, value)
+        );
+    }
 }
 
 #[test]
-fn stats_persist_snapshot_disable_keeps_file_compression_and_sls() {
-    let file = TokenlessConfig {
-        stats_enabled: true,
-        sls_enabled: false,
-        compression_enabled: false,
-        ..TokenlessConfig::default()
-    };
-    let persisted = stats_persist_snapshot(file, false);
-    assert!(!persisted.stats_enabled);
-    assert!(!persisted.sls_enabled);
-    assert!(!persisted.compression_enabled);
+fn stats_toggle_does_not_materialize_defaults() {
+    let guard = PersistConfigGuard::with_file_and_env(
+        r#"{"note":"keep","sls_enabled":false}"#,
+        "1",
+        "1",
+        "1",
+    );
+    run_command(Commands::Stats(StatsCommands::Disable)).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&guard.path).unwrap()).unwrap(),
+        serde_json::json!({"note":"keep","sls_enabled":false,"stats_enabled":false})
+    );
+
+    std::fs::remove_file(&guard.path).unwrap();
+    run_command(Commands::Stats(StatsCommands::Enable)).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&guard.path).unwrap()).unwrap(),
+        serde_json::json!({"stats_enabled":true})
+    );
+}
+
+#[test]
+fn stats_toggle_rejects_invalid_config_before_writing() {
+    let guard = PersistConfigGuard::with_file_and_env("{}", "", "", "");
+    for input in [
+        r#"{"sls_enabled":false,}"#,
+        r#"{"stats_enabled":false} []"#,
+        r#"{"stats_enabled":false,"stats\u005fenabled":true}"#,
+        r#""private-note""#,
+        "[]",
+        "null",
+        "",
+    ] {
+        std::fs::write(&guard.path, input).unwrap();
+        for cmd in [StatsCommands::Enable, StatsCommands::Disable] {
+            let (message, code) = run_command(Commands::Stats(cmd)).unwrap_err();
+            assert_eq!(code, 1);
+            assert!(message.contains("config.json"));
+            assert!(!message.contains("private-note"));
+            assert_eq!(std::fs::read_to_string(&guard.path).unwrap(), input);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stats_toggle_does_not_create_a_dangling_link_target() {
+    let guard = PersistConfigGuard::with_file_and_env("{}", "", "", "");
+    let target = guard.path.with_extension("missing");
+    std::fs::remove_file(&guard.path).unwrap();
+    std::os::unix::fs::symlink(&target, &guard.path).unwrap();
+    let (_, code) = run_command(Commands::Stats(StatsCommands::Disable)).unwrap_err();
+    assert_eq!(code, 1);
+    assert!(guard.path.is_symlink());
+    assert!(!target.exists());
 }
 
 #[test]
 fn run_command_stats_enable_does_not_persist_env_overrides() {
-    // Drive the production Enable arm (load_from_file + save). Replacing
-    // load_from_file() with load() would write the session env values.
+    // Exercise the CLI so a runtime config snapshot cannot leak overrides to disk.
     let guard = PersistConfigGuard::with_file_and_env(
         "{\"stats_enabled\":false,\"sls_enabled\":true,\"compression_enabled\":true,\"stats_retention_days\":90,\"stats_text_retention_days\":14}",
         "0",

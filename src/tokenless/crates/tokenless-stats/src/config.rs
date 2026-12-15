@@ -322,6 +322,55 @@ pub struct FileStatusKeys {
     pub has_stats_text_retention_days: bool,
 }
 
+/// Validate the whole document before editing. Serializing the runtime
+/// config fills in defaults and loses unknown fields. Even a Value round
+/// trip can round a large number in an unrelated field.
+fn edit_stats_toggle(mut json: String, enabled: bool) -> Option<String> {
+    let object = serde_json::from_str::<serde_json::Value>(&json).ok()?;
+    let fields = object.as_object()?;
+    let value = if enabled { "true" } else { "false" };
+    let body = json.trim_start().strip_prefix('{')?;
+    let mut rest = body.trim_start();
+    if !fields.contains_key("stats_enabled") {
+        let gap = &body[..body.len() - rest.len()];
+        let separator = if fields.is_empty() { "" } else { "," };
+        let offset = json.len() - body.len();
+        json.insert_str(
+            offset,
+            &format!(r#"{gap}"stats_enabled": {value}{separator}"#),
+        );
+        return Some(json);
+    }
+
+    // Let serde handle escaped keys and complete values (including nested
+    // objects). Stream offsets refer to bytes in the original UTF-8 text.
+    let mut slot = None;
+    loop {
+        let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let key = keys.next()?.ok()?;
+        rest = rest[keys.byte_offset()..]
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        let mut values =
+            serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
+        values.next()?.ok()?;
+        let len = values.byte_offset();
+        if key == "stats_enabled" {
+            let start = json.len() - rest.len();
+            if slot.replace(start..start + len).is_some() {
+                return None;
+            }
+        }
+        let Some(next) = rest[len..].trim_start().strip_prefix(',') else {
+            break;
+        };
+        rest = next.trim_start();
+    }
+    json.replace_range(slot?, value);
+    Some(json)
+}
+
 impl TokenlessConfig {
     fn config_path() -> PathBuf {
         if let Some(path) = CONFIG_PATH_OVERRIDE.with(|slot| slot.borrow().clone()) {
@@ -763,30 +812,52 @@ impl TokenlessConfig {
 
     /// Load on-disk config without applying process environment overrides.
     ///
-    /// `tokenless stats enable` / `disable` persist only the stats toggle.
-    /// Loading via [`Self::load`] would copy session env overrides such as
-    /// `TOKENLESS_COMPRESSION_ENABLED` into `config.json`, turning a
-    /// temporary A/B dry-run into a durable setting.
+    /// This runtime view applies defaults. Use [`Self::persist_stats_enabled`]
+    /// to update the stats flag without normalizing other settings.
     pub fn load_from_file() -> Self {
         Self::load_with_all_envs_and_file_reader(ConfigEnvOverrides::default(), None, |p| {
             std::fs::read_to_string(p)
         })
     }
 
+    /// Change only the on-disk stats flag. Runtime defaults and environment
+    /// overrides must never be persisted by a toggle.
+    pub fn persist_stats_enabled(enabled: bool) -> std::io::Result<()> {
+        use std::io::ErrorKind::{InvalidData, NotFound};
+
+        let path = Self::config_path();
+        // Only a missing directory entry permits a new config. A dangling
+        // symlink must propagate the read error instead of creating its target.
+        let json = match path.symlink_metadata() {
+            Ok(_) => std::fs::read_to_string(&path)?,
+            Err(e) if e.kind() == NotFound => "{}".to_owned(),
+            Err(e) => return Err(e),
+        };
+        let updated = edit_stats_toggle(json, enabled).ok_or_else(|| {
+            std::io::Error::new(
+                InvalidData,
+                "expected a JSON object with at most one stats_enabled key",
+            )
+        })?;
+        Self::write_document(&path, updated.as_bytes())
+    }
+
     /// Save config to disk.
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::config_path();
+        Self::write_document(&Self::config_path(), &serde_json::to_vec_pretty(self)?)
+    }
+
+    fn write_document(path: &std::path::Path, json: &[u8]) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, json)?;
+        std::fs::write(path, json)?;
         // Restrict to owner-only — the config may contain per-user
         // settings that should not be readable by other local users.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok();
         }
         Ok(())
     }
