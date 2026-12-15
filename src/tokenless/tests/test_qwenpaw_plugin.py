@@ -324,6 +324,7 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs(plugin.logger, level="ERROR") as logs:
                 plugin.plugin.register(api)
         self.assertIn("lacks PostToolRequest.command", logs.output[0])
+        self.assertIn("PostToolRequest.exit_code", logs.output[0])
         self.assertEqual(api.middlewares, [])
         self.assertEqual(api.tools, [])
 
@@ -494,6 +495,113 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen["post"].tool_name, "execute_shell_command")
         self.assertEqual(items[0], "stream-chunk")
         self.assertEqual(items[1].content, [_TextBlock(text="small")])
+
+    async def _after_shell(self, response, optimization=core.OutputOptimization.NONE):
+        return await self.middleware._after_response(
+            response,
+            "execute_shell_command",
+            "command_output",
+            optimization,
+            core.Attribution("qwenpaw", "session-1", "call-1"),
+            "python build.py",
+        )
+
+    async def test_shell_failure_reaches_core_with_exit_and_complete_diagnostics(self) -> None:
+        for code, streams in (
+            (1, "\n[stdout]\nout\n\n[stderr]\nerr\n"),
+            (126, "\n[stdout]\nout"),
+            (127, "\n[stderr]\nnot found"),
+            (-1, ""),
+        ):
+            with self.subTest(code=code):
+                text = f"Command failed with exit code {code}.{streams}"
+                response = _ToolResponse([_TextBlock(text)])
+                self.sdk.post_tool = mock.AsyncMock(return_value=_post_response(text))
+                self.assertIs(await self._after_shell(response), response)
+                request = self.sdk.post_tool.await_args.args[0]
+                self.assertEqual(request.status, core.ToolResultStatus.ERROR)
+                self.assertEqual(request.exit_code, code)
+                self.assertEqual(request.content, text)
+                self.assertEqual(request.capabilities.recovery, core.RecoveryMethod.tool(plugin.RETRIEVE_TOOL))
+                self.assertEqual(response.state, _ResultState.SUCCESS)
+
+        text = "Command failed with exit code 1.\n[stderr]\nerror"
+        self.sdk.post_tool = mock.AsyncMock(return_value=_post_response(text))
+        await self._after_shell(_ToolResponse([_TextBlock(text)]), core.OutputOptimization.RTK)
+        request = self.sdk.post_tool.await_args.args[0]
+        self.assertEqual(request.status, core.ToolResultStatus.ERROR)
+        self.assertEqual(request.capabilities.recovery, core.RecoveryMethod())
+
+    async def test_shell_failure_detection_respects_host_and_frame_boundaries(self) -> None:
+        header = "Command failed with exit code 1."
+        for text, state in (
+            ("example: " + header, _ResultState.SUCCESS),
+            (header + "\nordinary stdout", _ResultState.SUCCESS),
+            ("Command failed with exit code 0.", _ResultState.SUCCESS),
+            (header, _ResultState.DENIED),
+            (header, _ResultState.INTERRUPTED),
+            (header, _ResultState.ERROR),
+        ):
+            with self.subTest(text=text, state=state):
+                response = _ToolResponse([_TextBlock(text)], state)
+                self.sdk.post_tool = mock.AsyncMock(return_value=_post_response(text))
+                self.assertIs(await self._after_shell(response), response)
+                request = self.sdk.post_tool.await_args.args[0]
+                self.assertIsNone(request.exit_code)
+                self.assertEqual(request.status.value, state.value)
+
+        text = header + "\n[stderr]\nexample"
+        response = _ToolResponse([_TextBlock(text)])
+        self.sdk.post_tool = mock.AsyncMock(return_value=_post_response(text))
+        await self.middleware._after_response(
+            response, "web_fetch", "api_response", core.OutputOptimization.NONE,
+            core.Attribution("qwenpaw", "session-1", "call-1"), None,
+        )
+        request = self.sdk.post_tool.await_args.args[0]
+        self.assertEqual(request.content, text)
+        self.assertEqual(request.status, core.ToolResultStatus.SUCCESS)
+        self.assertIsNone(request.exit_code)
+
+        response.content.append(_DataBlock(b"data"))
+        self.assertIs(await self._after_shell(response), response)
+        request = self.sdk.post_tool.await_args.args[0]
+        self.assertEqual(request.status, core.ToolResultStatus.SUCCESS)
+        self.assertIsNone(request.exit_code)
+
+    async def test_shell_success_compresses_only_stdout_and_preserves_stderr(self) -> None:
+        stdout = '{\n    "ok": true\n}\n'
+        suffix = "\n[stderr]\n  warning Ω\r\n\n"
+        response = _ToolResponse([_TextBlock(stdout + suffix)])
+        compact = '{"ok":true}'
+        self.sdk.post_tool = mock.AsyncMock(return_value=_post_response(compact))
+        result = await self._after_shell(response)
+        request = self.sdk.post_tool.await_args.args[0]
+        self.assertEqual(request.content, stdout)
+        self.assertEqual(request.status, core.ToolResultStatus.SUCCESS)
+        self.assertEqual(result.content, [_TextBlock(compact + suffix)])
+        self.assertEqual(response.content, [_TextBlock(stdout + suffix)])
+
+    async def test_shell_frame_requires_nonempty_byte_savings(self) -> None:
+        response = _ToolResponse([_TextBlock("abcd\n[stderr]\nnotice")])
+        for candidate in ("", " ", "same", "longer", "中文"):
+            with self.subTest(candidate=candidate):
+                self.sdk.post_tool = mock.AsyncMock(return_value=_post_response(candidate))
+                self.assertIs(await self._after_shell(response), response)
+
+        self.sdk.post_tool = mock.AsyncMock(return_value=_post_response("x", "hint"))
+        self.assertIs(await self._after_shell(response), response)
+
+        for text in (
+            "Command executed successfully (no output).\n[stderr]\nwarning",
+            "data\n[stderr]\nfirst\n[stderr]\nsecond",
+            "data\n[stderr]\n",
+            "Command failed with exit code 2147483648.",
+        ):
+            with self.subTest(text=text):
+                self.sdk.post_tool = mock.AsyncMock(return_value=_post_response("x"))
+                response = _ToolResponse([_TextBlock(text)])
+                self.assertIs(await self._after_shell(response), response)
+                self.sdk.post_tool.assert_not_awaited()
 
     async def test_post_tool_constructor_failure_preserves_original_response(self) -> None:
         original = core.PostToolRequest

@@ -22,6 +22,7 @@ import inspect
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,7 @@ _REQUIRED_SDK_FIELDS = {
         "command",
         "content",
         "content_origin",
+        "exit_code",
         "output_optimization",
         "result_kind",
         "status",
@@ -194,6 +196,36 @@ def _missing_sdk_surface(sdk: Any) -> list[str]:
             or (field not in parameters and not takes_any_keyword)
         )
     return missing
+
+
+# QwenPaw reports a successful tool invocation even when the process failed.
+# Match its complete first line, never a diagnostic embedded in normal stdout.
+_SHELL_FAILURE = re.compile(
+    r"Command failed with exit code (-?[1-9][0-9]{0,9})\.(?=\Z|\n\[(?:stdout|stderr)\]\n)"
+)
+
+
+def _shell_output(text: str) -> tuple[str, str, int | None] | None:
+    """Return Core input, untouched suffix and known exit, or skip the frame."""
+    failure = _SHELL_FAILURE.match(text)
+    if failure:
+        code = int(failure[1])
+        # Core needs the entire diagnostic and a signed 32-bit process status.
+        if -(2**31) <= code < 2**31:
+            return text, "", code
+        return None
+
+    stdout, marker, stderr = text.partition("\n[stderr]\n")
+    if not marker:
+        return text, "", None
+    if (
+        not stdout
+        or stdout == "Command executed successfully (no output)."
+        or not stderr
+        or marker in stderr
+    ):
+        return None
+    return stdout, marker + stderr, None
 
 
 _SDKS: dict[str, Any] = {}
@@ -377,8 +409,8 @@ class TokenlessMiddleware(MiddlewareBase):
             ToolResultState.INTERRUPTED: ToolResultStatus.INTERRUPTED,
             ToolResultState.DENIED: ToolResultStatus.DENIED,
         }[response.state]
-        # Recoverable compression needs the static retrieve tool; RTK output
-        # and failed results stay lossless-only, as in tokenless_agentscope.
+        # Successful invocations include shell failures with a known exit.
+        # RTK and explicit host errors still get no recovery tool.
         recovery = (
             RecoveryMethod.tool(RETRIEVE_TOOL)
             if status is ToolResultStatus.SUCCESS
@@ -390,13 +422,25 @@ class TokenlessMiddleware(MiddlewareBase):
         for index, block in enumerate(content):
             if not isinstance(block, TextBlock):
                 continue
+            payload, suffix, exit_code = block.text, "", None
+            if (
+                tool_name == "execute_shell_command"
+                and origin == "command_output"
+                and status is ToolResultStatus.SUCCESS
+                and len(content) == 1
+            ):
+                shell = _shell_output(block.text)
+                if shell is None:
+                    return response
+                payload, suffix, exit_code = shell
             try:
                 transformed = await self.sdk.post_tool(
                     PostToolRequest(
                         result_kind=ResultKind.TOOL,
                         tool_name=tool_name,
-                        content=block.text,
-                        status=status,
+                        content=payload,
+                        status=ToolResultStatus.ERROR if exit_code is not None else status,
+                        exit_code=exit_code,
                         content_origin=ContentOrigin(origin),
                         output_optimization=optimization,
                         capabilities=PostToolCapabilities(
@@ -408,6 +452,15 @@ class TokenlessMiddleware(MiddlewareBase):
                         command=command,
                     )
                 )
+                output = transformed.output
+                if suffix:
+                    # The suffix cancels out. Count any extra model-visible
+                    # text against the savings on stdout.
+                    context = transformed.additional_context or ""
+                    size = len(output.encode()) + len(context.encode())
+                    if not output.strip() or size >= len(payload.encode()):
+                        return response
+                    output += suffix
             except Exception:
                 # A compression failure must not turn a successful host tool
                 # response into an agent error or partially rewrite its blocks.
@@ -420,8 +473,8 @@ class TokenlessMiddleware(MiddlewareBase):
                 )
                 return response
             extra_context = extra_context or transformed.additional_context
-            if transformed.output != block.text:
-                content[index] = block.model_copy(update={"text": transformed.output})
+            if output != block.text:
+                content[index] = block.model_copy(update={"text": output})
         if extra_context is not None:
             content.append(TextBlock(text=extra_context))
         if content == response.content:

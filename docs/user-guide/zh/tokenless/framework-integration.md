@@ -640,6 +640,11 @@ SDK Wheel；0.7.14 Wheel 不提供这些 API。工作目录与 QwenPaw 本身的
 字节，溢出部分写入 `tool_results/`），因此压缩结果末尾的恢复指令只在结果未超出该预算时可见；被省略的内容仍可用
 `tokenless retrieve` 从 Stash 取回。统计记录默认按 QwenPaw 工作区写入 `<workspace>/.tokenless`。可在 QwenPaw 环境中设置绝对路径 `TOKENLESS_DATA_DIR` 覆盖此位置；相对路径会被拒绝。运行 `tokenless stats list --data-dir` 时指向实际使用的目录。
 
+对于 `execute_shell_command`，即使工具调用成功，Tokenless 也会根据 QwenPaw
+首行的 `Command failed with exit code <N>.` 识别命令失败。命令成功且 QwenPaw
+附加了 `[stderr]` 段时，Tokenless 可以压缩 stdout 并原样保留该段。只有警告、
+没有 stdout 时，结果原样保留。
+
 卸载脚本会保留其他作者发布的同名插件。移除 ANOLISA 插件前，脚本会借助 Python 读取
 已安装插件的清单，即使 QwenPaw CLI 不可用也会执行这项检查。如果无法读取清单，脚本会
 报错退出，组件卸载器会保留适配器文件以便重试。请检查脚本提示的插件路径，并按提示处理后重试。
