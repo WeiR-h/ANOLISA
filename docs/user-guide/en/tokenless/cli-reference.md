@@ -333,6 +333,11 @@ Default processing rules:
 | Remove fenced and inline code, then collapse whitespace in descriptions | yes |
 | Maximum recursion depth | 32 |
 
+If parsing and serializing a number would change its value (for example,
+`1e-400` would become `0.0`), `compress-schema` only removes formatting
+whitespace outside strings. This applies to the entire batch, including
+with `--no-stash`. If that saves no tokens, stdout contains the original input.
+
 Example:
 
 ```bash

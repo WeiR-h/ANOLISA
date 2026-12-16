@@ -14,7 +14,7 @@ use tokenless_protocol::{Disposition, Request, RequestEnvelope, Response};
 use tokenless_runtime::{
     CompressOptions, CompressResult, EntryOptions, MAX_INPUT_BYTES, MIN_TOON_CHARS,
     compress_response_with_store, compress_toon, dispatch_with_store, normalize_hash,
-    record_compression, retrieve_recorded,
+    numbers_are_exact, record_compression, retrieve_recorded,
 };
 use tokenless_schema::SchemaCompressor;
 use tokenless_stats::config::{parse_env_bool, parse_retention_env_override};
@@ -940,7 +940,11 @@ fn run_command(command: Commands) -> Result<(), (String, i32)> {
             let config = TokenlessConfig::load();
             let database_paths = DatabasePathResolver::default();
             let compression_on = config.is_compression_enabled();
-            let expect_stash = compression_on && !no_stash;
+            // Value may already have rounded a default or bound. In that
+            // case only strip whitespace from the original batch, before
+            // opening the stash or shortening any descriptions.
+            let exact = numbers_are_exact(&input);
+            let expect_stash = compression_on && !no_stash && exact;
             let stash = expect_stash
                 .then(|| open_stash_store_with(&database_paths, stash_db.as_deref()))
                 .flatten();
@@ -952,7 +956,7 @@ fn run_command(command: Commands) -> Result<(), (String, i32)> {
             if batch && !value.is_array() {
                 return Err(("Expected a JSON array for --batch mode".to_string(), 1));
             }
-            let after_compact = if expect_stash && stash.is_none() {
+            let after_compact = if !exact || (expect_stash && stash.is_none()) {
                 compact_schema_json(&input)
             } else {
                 let result = match &value {

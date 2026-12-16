@@ -450,6 +450,42 @@ fn compress_schema_stdout_is_byte_exact() {
 }
 
 #[test]
+fn compress_schema_preserves_inexact_numbers_before_stashing() {
+    let fixture = TempDataDir::new().expect("schema fixture");
+    let description = "Long description. ".repeat(40);
+    let tool = format!(
+        r#"{{"function":{{"name":"lookup","description":"{description}","parameters":{{"properties":{{"n":{{"default":18446744073709551617}}}}}}}}}}"#
+    );
+    // Compare the text directly: parsing both sides as Value would round
+    // the expected number too. Keep the entire batch on the same path.
+    let batch = format!(r#"[{tool},{{"minimum":1e-400,"maximum":1.234567890123456789}}]"#);
+    let pretty = format!("{}\n{batch}\n", " ".repeat(256));
+    for (args, input, expected) in [
+        (&["compress-schema"][..], &tool, &tool),
+        (&["compress-schema", "--batch"], &pretty, &batch),
+        (&["compress-schema", "--no-stash"], &tool, &tool),
+    ] {
+        let output = run_stdin_command(&fixture, "1", args, input);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, expected.as_bytes());
+    }
+    assert!(!fixture.data_dir.join("stash.db").exists());
+}
+
+#[test]
+fn compress_schema_still_compresses_exact_numbers_and_numeric_text() {
+    let fixture = TempDataDir::new().expect("schema fixture");
+    let tool = r#"{"parameters":{"title":"a long removable title","properties":{"n":{"default":0.5,"enum":[42,-1],"description":"literal \"1e-400\""}}}}"#;
+    let output = run_stdin_command(&fixture, "1", &["compress-schema", "--no-stash"], tool);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        tool.replace(r#""title":"a long removable title","#, "")
+            .as_bytes()
+    );
+}
+
+#[test]
 fn compress_schema_batch_mode() {
     let schemas = r#"[{"function":{"name":"a","parameters":{"type":"object","properties":{}}}},{"function":{"name":"b","parameters":{"type":"object","properties":{}}}}]"#;
     let output = tokenless_bin()

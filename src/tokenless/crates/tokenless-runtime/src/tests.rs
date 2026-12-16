@@ -809,6 +809,25 @@ fn schema_compression_handles_tools_request_container() {
 }
 
 #[test]
+fn schema_keeps_numeric_defaults_exact_in_output_and_predictions() {
+    let store = Arc::new(InMemoryStore::new()) as Arc<dyn StashStore>;
+    let description = "Long description. ".repeat(40);
+    for literal in ["1e-400", "1.234567890123456789", "-9223372036854775809"] {
+        let input = format!(
+            r#"{{"function":{{"name":"lookup","description":"{description}","parameters":{{"default":{literal}}}}}}}"#
+        );
+        for enabled in [true, false] {
+            let result = compress_schema_with_store(&input, enabled, Some(&store)).unwrap();
+            assert_eq!(result.disposition, Disposition::NoSavings);
+            assert_eq!(result.output, input);
+            assert_eq!(result.compressed_output, input);
+            assert_eq!(result.before_tokens, result.after_tokens);
+            assert_eq!(store.len(), 0);
+        }
+    }
+}
+
+#[test]
 fn schema_no_savings_rolls_back_stash() {
     let input = r#"{"type":"function","function":{"name":"small","parameters":{}}}"#;
     let store = Arc::new(InMemoryStore::new()) as Arc<dyn StashStore>;

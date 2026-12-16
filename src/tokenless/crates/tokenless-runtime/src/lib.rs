@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokenless_ccr::{SqliteStore, StashStore, extract_hash, is_valid_hash};
-use tokenless_compressors::{JsonCompressionConfig, numbers_are_exact};
+use tokenless_compressors::JsonCompressionConfig;
 use tokenless_protocol::{
     AppliedOperation, Attribution as ProtocolAttribution, BeforeModelRequest, BeforeModelResponse,
     ContentOrigin, OutputOptimization, PostToolCapabilities, PostToolRequest, PostToolResponse,
@@ -34,6 +34,8 @@ pub use entry::{
 use entry::{before_model_with_store, post_tool_with_outcomes, retrieve_authorized_with_store};
 use post_tool::{PostToolPipeline, PostToolPipelineConfig};
 
+/// Numeric fidelity check shared with the standalone schema CLI.
+pub use tokenless_compressors::numbers_are_exact;
 /// Why a compression attempt did or did not replace the input: the protocol
 /// disposition vocabulary, re-exported verbatim so CLI, Runtime, and
 /// language bindings share one set of names and wire strings (roadmap §5.6).
@@ -629,8 +631,14 @@ pub fn compress_schema_with_store(
     if let Some(store) = attached_store {
         compressor = compressor.with_stash_store(Arc::clone(store));
     }
-    let compressed = compressor.compress(&value);
-    let compressed_output = serde_json::to_string(&compressed).map_err(RuntimeError::Serialize)?;
+    // Check the source before creating any stash entries. Even a dry-run
+    // prediction must not count rounding a numeric constraint as savings.
+    let compressed_output = if numbers_are_exact(input) {
+        let compressed = compressor.compress(&value);
+        serde_json::to_string(&compressed).map_err(RuntimeError::Serialize)?
+    } else {
+        input.to_owned()
+    };
     Ok(finish_schema_compression(
         input,
         compressed_output,
