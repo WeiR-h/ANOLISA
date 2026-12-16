@@ -33,6 +33,28 @@ fn entry(path: &str) -> String {
 }
 
 #[test]
+fn observation_hints_round_trip_as_text() {
+    let (_source_dir, source) = setup();
+    let (_target_dir, target) = setup();
+    let hint = r#"["Rust", "CI"]"#;
+    let manual = source.memory_observe("manual", Some(hint), None).unwrap();
+    let captured = source
+        .memory_capture("automatic", Some("[]"), None)
+        .unwrap()
+        .unwrap();
+    let empty = source.memory_observe("empty", Some(""), None).unwrap();
+    let json = memory_export(&source, &ExportFilter::default()).unwrap();
+    let report = memory_import(&target, &json, ImportStrategy::SkipExisting, false).unwrap();
+    assert!(report.contains("0 errors"), "{report}");
+
+    for (path, expected) in [(manual, hint), (captured, "[]"), (empty, "")] {
+        let text = target.read(&path).unwrap();
+        let restored = text.lines().find_map(|line| line.strip_prefix("hint: "));
+        assert_eq!(restored, Some(expected), "{text}");
+    }
+}
+
+#[test]
 fn import_rejects_non_md_entry_paths() {
     let (_tmp, svc) = setup();
     // The append-only fact log lives at facts/facts.jsonl.

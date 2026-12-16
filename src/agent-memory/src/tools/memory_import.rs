@@ -70,6 +70,17 @@ fn reconstruct_markdown(fm: &HashMap<String, String>, body: &str) -> String {
     keys.sort();
     for key in keys {
         let value = &fm[key];
+        // Both observation writers take a single hint string. Its text can
+        // look exactly like the JSON used for lists in an AMA archive.
+        if key == "hint"
+            && matches!(
+                fm.get("source").map(String::as_str),
+                Some("manual-observe" | "auto-capture")
+            )
+        {
+            out.push_str(&format!("hint: {}\n", sanitize_scalar(value)));
+            continue;
+        }
         // If value is a JSON array, emit as YAML list items
         if value.starts_with('[') {
             if let Ok(items) = serde_json::from_str::<Vec<String>>(value) {
@@ -696,6 +707,22 @@ mod tests {
             !md.contains("\n  - "),
             "no list item line may split: {md:?}"
         );
+    }
+
+    #[test]
+    fn observation_hint_stays_on_one_line_without_changing_list_fields() {
+        let mut fm = HashMap::from([
+            ("source".to_owned(), "auto-capture".to_owned()),
+            ("hint".to_owned(), "[\"a\",\n\"b\"]".to_owned()),
+            ("concepts".to_owned(), r#"["a","b"]"#.to_owned()),
+        ]);
+        let md = reconstruct_markdown(&fm, "body");
+        assert!(md.contains("hint: [\"a\", \"b\"]\n"), "{md}");
+        assert!(md.contains("concepts:\n  - a\n  - b\n"), "{md}");
+
+        fm.remove("source");
+        let md = reconstruct_markdown(&fm, "body");
+        assert!(md.contains("hint:\n  - a\n  - b\n"), "{md}");
     }
 
     #[test]

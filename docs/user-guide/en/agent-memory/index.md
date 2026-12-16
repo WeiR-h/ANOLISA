@@ -469,6 +469,10 @@ agent remain unchanged; `memory_capture` is used by the hook. If the server lack
 this tool, the hook logs the failure and does not fall back to `memory_observe`.
 Previously stored observations are not relabeled or deleted.
 
+`mem_import` keeps the `hint` of a `manual-observe` or `auto-capture` note
+as a single line of text. For example, `["Rust", "CI"]` stays one hint when
+you restore an AMA archive. An empty hint also stays empty.
+
 `memory_summary` counts the `concepts` and `files` frontmatter lists in
 `top_concepts` and `top_files`. It accepts JSON string arrays and the block lists
 written by `mem_import`, so these rankings survive an AMA export/import round trip.
