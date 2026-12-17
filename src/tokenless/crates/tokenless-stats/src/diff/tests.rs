@@ -167,6 +167,34 @@ fn record_report_normalizes_json_scalars_for_display() {
 }
 
 #[test]
+fn repeated_json_members_keep_both_sides_of_the_diff() {
+    let repeated = r#"{"code":"left","code":"north"}"#;
+    let single = r#"{"code":"north"}"#;
+    let nested = r#"[{"code":"old","\u0063ode":"north"}]"#;
+    let changed = r#"[{"code":"new","\u0063ode":"north"}]"#;
+    for (before, after) in [(repeated, single), (single, repeated), (nested, changed)] {
+        let diff = build_content_diff(Some(before), Some(after), 0);
+        assert!(matches!(diff.normalization, DiffNormalization::None));
+        assert_eq!(diff.hunks.len(), 1);
+        let lines = &diff.hunks[0].lines;
+        assert_eq!(lines.len(), 2);
+        assert!(matches!(lines[0].kind, DiffLineKind::Delete));
+        assert_eq!(lines[0].text, before);
+        assert!(matches!(lines[1].kind, DiffLineKind::Insert));
+        assert_eq!(lines[1].text, after);
+    }
+}
+
+#[test]
+fn json_normalization_ignores_colons_in_strings_and_keys_in_other_objects() {
+    let before = r#"[{"id":"a\\:b\"c:"},{"id":"\u003a","k\u003a":1}]"#;
+    let after = r#"[ {"id": "a\\:b\"c:"}, {"id":":","k:":1} ]"#;
+    let diff = build_content_diff(Some(before), Some(after), 0);
+    assert!(matches!(diff.normalization, DiffNormalization::Json));
+    assert!(diff.hunks.is_empty());
+}
+
+#[test]
 fn terminal_report_escapes_content_control_characters() {
     let record = sample_record(
         93,

@@ -126,7 +126,9 @@ tokenless stats diff <record-id> -U 5
 tokenless stats diff <record-id> --json
 ```
 
-当两端都是合法 JSON 时，`diff` 会在展示前对对象 key 排序，因此只改变 key 顺序的差异不会显示；存储内容本身不会被修改。需要查看原始 Payload，或 diff 提示内容缺失、过大时，使用 `stats show`。
+当两端都是合法 JSON 时，`diff` 通常会先格式化两端的内容再进行比较。如果任一端的某个对象含有同名成员，`diff` 会直接比较两端的原文，保留每个成员的值。此时 `--json` 输出中的 `normalization` 为 `none`，格式变化也可能显示在差异中。
+
+比较不会修改存储内容。需要查看原始 Payload，或 diff 提示内容缺失、过大时，使用 `stats show`。
 
 分析一个 Session 内可确认衔接的端到端阶段：
 

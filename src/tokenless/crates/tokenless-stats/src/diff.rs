@@ -623,6 +623,41 @@ fn content_pair(record: &StatsRecord) -> Option<(&str, &str)> {
     }
 }
 
+/// A JSON map would keep only the last value of each repeated name. Count
+/// members before and after decoding so we can fall back to the stored text
+/// even when one of the names uses a different escape spelling.
+fn parse_json_for_normalization(input: &str) -> serde_json::Result<serde_json::Value> {
+    use serde_json::Value;
+
+    fn members(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => map.len() + map.values().map(members).sum::<usize>(),
+            Value::Array(items) => items.iter().map(members).sum(),
+            _ => 0,
+        }
+    }
+
+    let value = serde_json::from_str(input)?;
+    // In validated JSON every colon outside a string introduces one member.
+    let mut bytes = input.bytes();
+    let mut quoted = false;
+    let mut count = 0;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            b':' if !quoted => count += 1,
+            _ => {}
+        }
+    }
+    if count != members(&value) {
+        return Err(serde::de::Error::custom("repeated JSON member name"));
+    }
+    Ok(value)
+}
+
 fn build_content_diff(before: Option<&str>, after: Option<&str>, context: usize) -> ContentDiff {
     let (Some(before), Some(after)) = (before, after) else {
         return omitted_diff(DiffOmittedReason::MissingContent);
@@ -632,8 +667,8 @@ fn build_content_diff(before: Option<&str>, after: Option<&str>, context: usize)
     }
 
     let (before, after, normalization) = match (
-        serde_json::from_str::<serde_json::Value>(before),
-        serde_json::from_str::<serde_json::Value>(after),
+        parse_json_for_normalization(before),
+        parse_json_for_normalization(after),
     ) {
         (Ok(before_json), Ok(after_json)) => (
             serde_json::to_string_pretty(&before_json).unwrap_or_else(|_| before.to_string()),
