@@ -125,7 +125,8 @@ fn is_frontmatter_safe(value: &str) -> bool {
 /// (including `#`, `:`, `"` and `\\` — the readers do not parse
 /// escapes, so escaping would corrupt values asymmetrically). This is
 /// the same convention `sanitize_hint` and `memory_task::yaml_quote`
-/// already apply.
+/// already apply. The task reader repeats this step after decoding
+/// inline arrays because JSON escapes can reintroduce control characters.
 pub(super) fn sanitize_scalar(value: &str) -> String {
     value
         .chars()

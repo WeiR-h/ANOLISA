@@ -501,9 +501,14 @@ control characters are not preserved by an AMA import round trip.
 After `mem_import`, use `memory_task_resume` to check the task before updating it.
 A tab in one step becomes a space and the other steps remain visible. If an
 older server omitted a list, upgrade before saving or closing the task. Lists
-still present in the task file are readable without another import. If an
-earlier update already removed them, recover the missing entries from an
-intact archive or another copy.
+written by the importer are readable without another import if they are
+still on disk. Recover any entries already removed from an intact archive
+or another copy.
+
+If a task has an unsupported inline list, listing and resuming still show
+the other fields. Saving or closing stops before overwriting the file and
+names the affected field. Back up the file and convert that field to a
+block list or a JSON array of strings before retrying.
 
 Two leading Markdown `---` rules can enclose prose rather than metadata. If
 the section contains text or repeated fields that the AMA metadata map would
