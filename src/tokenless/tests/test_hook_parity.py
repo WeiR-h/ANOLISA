@@ -12,6 +12,7 @@ Requires target/debug/tokenless — run `cargo build -p tokenless-cli` first
 
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -89,6 +90,51 @@ class HookParity(unittest.TestCase):
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertEqual(json.loads(proc.stdout), {})
+
+    def test_cosh_split_streams_share_one_outcome_and_recover_the_log(self):
+        report = json.dumps([{"id": i, "name": "item"} for i in range(50)], indent=2)
+        log = "".join(
+            f"   Compiling crate-{i:03} v0.1.0 (/workspace/crate-{i:03})\n"
+            for i in range(100)
+        )
+        for stdout in ("a" * 304, report):
+            with self.subTest(is_json=stdout == report), tempfile.TemporaryDirectory() as data:
+                env = {
+                    "TOKENLESS_DATA_DIR": data,
+                    "TOKENLESS_STATS_ENABLED": "1",
+                    "TOKENLESS_COMPRESSION_ENABLED": "1",
+                    "TOKENLESS_STASH_ENABLED": "1",
+                }
+                payload = {
+                    "tool_name": "shell",
+                    "session_id": "split-session",
+                    "tool_use_id": "split-call",
+                    "tool_input": {"command": "cargo build && ./report"},
+                    "tool_response": {"llmContent": stdout + "\n[stderr]\n" + log},
+                }
+                proc = corpus.run_hook(
+                    corpus.RESPONSE_HOOK, json.dumps(payload), corpus.RESPONSE_AGENTS["cosh-ng"],
+                    extra_env=env,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                visible = json.loads(proc.stdout)["hookSpecificOutput"]["updatedToolResponse"]
+                out, err = visible.split("\n[stderr]\n")
+                if stdout == report:
+                    self.assertLess(len(out), len(stdout))
+                else:
+                    self.assertEqual(out, stdout)
+                self.assertLess(len(err), len(log))
+                keys = re.findall(r"tokenless retrieve ([a-f0-9]+)", err)
+                self.assertTrue(keys)
+                with sqlite3.connect(Path(data) / "stats.db") as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM stats").fetchone(), (1,))
+                for key in keys:
+                    recovered = subprocess.check_output(
+                        [corpus.DEBUG_TOKENLESS_BIN, "retrieve", key], text=True,
+                        env={**env, "TOKENLESS_SLS_ENABLED": "0"},
+                    ).rstrip("\n")
+                    self.assertTrue(recovered)
+                    self.assertIn(recovered, log)
 
     def test_domain_compressors_receive_native_shell_content(self) -> None:
         cases = {

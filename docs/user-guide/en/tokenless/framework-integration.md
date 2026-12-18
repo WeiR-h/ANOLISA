@@ -106,11 +106,11 @@ any local `[stderr]`, `[stdout]`, and `[exit code: N]` into a single text string
 benefit holds and no unrecognized metadata, interruption, or image is present, passes through
 non-replaceable envelopes untouched, and keeps object and array types for structured non-shell
 MCP results. Cosh-NG unwraps shell JSON carried in `llmContent` and serializes the updated
-envelope into its required string replacement; shell text that carries host framing is split
-around it at any length, so only the primary stream goes to Core and the framing — status
-lines for an incomplete capture, the `[stderr]` section, the host's output-truncation notice,
-and the retained or not-retained line behind a truncation notice — is restored verbatim around
-the replacement. A trailing `[exit code: N]` line is framing only for `run_command`; `shell`
+envelope into its required string replacement. For framed shell text it sends two nonempty
+streams together when a single `[stderr]` boundary separates them. Ambiguous markers keep
+the single-stream path. The adapter restores the separator, capture status, truncation and
+retention notices around the result. A trailing `[exit code: N]` line is framing only for
+`run_command`. The `shell` tool
 prints one only for an incomplete capture. The exit status the host printed is forwarded as
 `exit_code`, and the peeled stream is handled as text even when it parses as JSON. OpenCode keeps its
 string output contract and forwards integer `metadata.exit` as `exit_code`.
@@ -340,13 +340,14 @@ repeated compression.
 The plugin runs on DSH's `tools/post-execute` waterfall and sends replaceable
 root results containing one text block — as well as replaceable non-`isError`, non-signaled,
 non-timed-out structured command failures — to `tokenless compress`, forwarding `exit_code`. A
-successful foreground shell result whose structured `result.value` holds `stdout` beside non-empty
-`stderr` sends only the longer stream when the rendered text starts with the host's frame for those
-streams — stdout on equal lengths, so stderr alone when stdout is empty. The replacement keeps the
-other stream and whatever the host rendered after it, such as `[exit code: N]`, and is applied only
-when the whole model-visible text shrinks in UTF-8 bytes. A truncated stream is never sent: a truncated stdout, or a truncated
-stderr that is the longer stream, keeps the rendered text. Every other result sends the rendered
-text. Core owns
+foreground command with two complete, nonempty streams uses one Protocol v2
+`post_tool` request when the rendered text starts with the matching host frame.
+Cosh-NG and DSH opt in with `result_kind: "shell_streams"`, stdout in `content` and
+stderr in `stderr`. Core can shorten either or both independently and returns `output`
+and `stderr` together. A legacy `tool` request still ignores `stderr`.
+DSH restores the stream order, separator and trailing status lines. The model-visible
+text must shrink in UTF-8 bytes. Empty, truncated or mismatched streams retain the
+previous single-text handling. Core owns
 content detection, JSON, Build Log, and diagnostic error compression, TOON selection, size gates,
 tool-origin thresholds, and final acceptance (`additional_context` attribution is retired). Unsupported content domains and
 file-content results pass through. When bare `tokenless` resolves on DSH's shell `PATH` to the same

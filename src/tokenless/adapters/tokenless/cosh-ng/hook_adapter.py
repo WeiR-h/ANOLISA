@@ -18,6 +18,7 @@ from hook_utils import (
     warn,
 )
 from result_utils import (
+    ShellFrame,
     ToolResult,
     content_origin,
     process_result,
@@ -165,10 +166,8 @@ def _unwrap_cosh_shell_text(
     lines, or ``None`` when it printed none. The ``shell`` tool prints one only
     for an incomplete capture, so an ordinary failure has no exit status here.
 
-    Stdout that prints a ``[stderr]`` marker line itself is split at the last
-    one: the primary stream ends early and the rest is kept verbatim in the
-    stderr position, so the text stays intact and only the compression
-    opportunity shrinks.
+    A single separator with nonempty streams opts into split processing.
+    Repeated markers retain the previous single-stream fallback.
     """
     prefix = ""
     body = text
@@ -194,6 +193,14 @@ def _unwrap_cosh_shell_text(
 
     if _STDERR_SECTION_SEP in body:
         stdout_part, stderr_part = body.rsplit(_STDERR_SECTION_SEP, 1)
+        if (
+            stdout_part
+            and stderr_part
+            and body.find(_STDERR_SECTION_SEP) == len(stdout_part)
+            and not stdout_part.startswith(_STDERR_SECTION_HEAD)
+        ):
+            frame = ShellFrame(prefix, _STDERR_SECTION_SEP, stderr_part, suffix)
+            return stdout_part, frame, exit_code
         if stdout_part:
             # Compress stderr when stdout is below the 200-character text
             # compression floor and stderr can benefit. A short stdout must

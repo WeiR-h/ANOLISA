@@ -346,12 +346,14 @@ pub struct PreToolResponse {
     pub output_optimization: OutputOptimization,
 }
 
-/// Whether PostTool is processing an ordinary or Retrieve result.
+/// Shape and routing of the PostTool result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResultKind {
     /// An ordinary tool result.
     Tool,
+    /// Shell stdout in `content` and a distinct, host-delimited `stderr`.
+    ShellStreams,
     /// Output returned by an agent-facing Retrieve operation.
     Retrieve,
 }
@@ -443,7 +445,7 @@ pub struct PostToolRequest {
     pub exit_code: Option<i32>,
     /// Separate stderr stream when the host keeps stdout and stderr split.
     ///
-    /// Reserved for forward compatibility; currently unconsumed by Core.
+    /// Only consumed for `ResultKind::ShellStreams`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stderr: Option<String>,
     /// Original pre-rewrite command line, when retained by the host.
@@ -631,6 +633,9 @@ pub enum Recoverability {
 pub struct PostToolResponse {
     /// Text the adapter must emit.
     pub output: String,
+    /// Separate stderr, returned only for opted-in shell stream requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr: Option<String>,
     /// Pipeline or routing decision.
     pub disposition: Disposition,
     /// Detected domain when content detection ran.
@@ -662,6 +667,11 @@ impl PostToolResponse {
     pub fn passthrough(request: &PostToolRequest, before_tokens: u64) -> Self {
         Self {
             output: request.content.clone(),
+            stderr: if request.result_kind == ResultKind::ShellStreams {
+                request.stderr.clone()
+            } else {
+                None
+            },
             disposition: Disposition::Passthrough,
             content_type: None,
             applied_operations: Vec::new(),

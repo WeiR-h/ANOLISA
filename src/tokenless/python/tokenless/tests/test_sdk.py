@@ -1161,6 +1161,23 @@ class TokenlessSdkTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(caps["post_tool_replacement"], expected)
 
+    async def test_shell_streams_keep_stderr_separate(self) -> None:
+        sdk = self.sdk(rtk_enabled=False)
+        request = PostToolRequest(
+            result_kind=ResultKind.SHELL_STREAMS,
+            tool_name="Bash",
+            content=json.dumps([{"id": i, "label": "record"} for i in range(50)], indent=2),
+            stderr="unchanged warning\n",
+            status=ToolResultStatus.SUCCESS,
+            content_origin=ContentOrigin.COMMAND_OUTPUT,
+            output_optimization=OutputOptimization.NONE,
+            capabilities=PostToolCapabilities(True, RecoveryMethod(), True),
+            attribution=Attribution("sdk-agent", "sdk-session", "split"),
+        )
+        response = await sdk.post_tool(request)
+        self.assertNotEqual(response.output, request.content)
+        self.assertEqual(response.stderr, request.stderr)
+
     async def test_post_tool_optional_error_fields_wire_encoding(self) -> None:
         sdk = self.sdk(rtk_enabled=False)
         ok_response = json.dumps(

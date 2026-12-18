@@ -2273,6 +2273,8 @@ fn vcs_log_entry_reports_storage_failure_even_with_lossless_stage1() {
     ));
 }
 
+mod shell_streams;
+
 fn post_tool_request(content: &str) -> PostToolRequest {
     PostToolRequest {
         result_kind: ResultKind::Tool,

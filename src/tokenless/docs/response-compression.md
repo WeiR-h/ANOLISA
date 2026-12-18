@@ -372,11 +372,16 @@ Adapter 按宿主信封选择交给 Core 的文本。结构化 Shell 包装中�
 同样交给 Core：Claude Code Bash 在 `stderr` 为空字符串且 `stdout` 非空时选择 `stdout`，两者都为空时仍按
 信封路由；Qoder 原生 Bash 只选择字符串 `stdout`，包括空值（见路径 4）；Cosh-NG 的 Shell 文本带宿主框架
 （捕获不完整时的状态行、`[stderr]` 段、输出截断提示，以及截断提示后的保留或未保留输出行）时按框架拆分，
-只把主流交给 Core，并在替换值中原样恢复框架。行尾 `[exit code: N]` 只在 `run_command` 中属于框架；`shell`
-仅在捕获不完整时打印退出状态行。`[stderr]` 段从最后一个 `\n[stderr]\n` 标记开始：stdout 自己打印该标记时，主流在
-最后一个标记处结束，其余原文保留在 stderr 位置。拆出的流是命令自己的输出，即使能解析为带 `stdout`、
+若仅有一个明确的 `[stderr]` 分隔符且两段流均非空，则一并交给 Core。适配器在替换值中恢复框架。
+行尾 `[exit code: N]` 只在 `run_command` 中属于框架。`shell` 仅在捕获不完整时打印退出状态行。
+重复标记沿用单流处理，在最后一个分隔符处切分。拆出的流是命令自己的输出，即使能解析为带 `stdout`、
 `stderr`、`exit_code` 键的 JSON，也按文本处理，不当宿主信封读取；宿主打印的退出状态行作为 `exit_code`
 透传，宿主没有打印时不上报。
+
+Cosh-NG 和 DSH 通过协议 v2 的 `result_kind: "shell_streams"` 显式选择双流处理。
+一次 `post_tool` 请求以 `content` 传入标准输出，以 `stderr` 传入标准错误。Core 分别识别内容，
+只采用有收益的候选，通过 `output` 和 `stderr` 返回两段流。统计以两段流拼接后的内容计算一次，
+不计宿主框架。只有最终输出引用的恢复数据才写入持久存储。原有 `tool` 请求仍忽略 `stderr`。
 
 **TOON 效果**：对结构化/表格数据可额外节省 30-60%，整体压缩效果 = 响应压缩节省 + TOON 语法消除。例如：原始 JSON 4480 字节，经响应压缩至 625 字节（~86%），再经 TOON 编码进一步缩减。实测表格数据（`[{"id":...}]`）可达到 44% 的 TOON 单独节省。自 toon-format 0.7.0（TOON spec v4.4）起，嵌套 Record 数组与按 ID 建键的对象映射也进入可节省范围，编码形式与版本兼容性见 §9.4。
 
@@ -443,10 +448,10 @@ TOON；独立脚本 `response-diagnostics` 也已随 `[tokenless:env]` 环境诊
 DSH 默认关闭 `tools/pre-execute` RTK 重试建议（设置 `rtkEnabled: true` 可按需开启）。
 PostTool 阶段，DSH 把可替换的单文本结果——以及非 `isError`、无 `signal`、非 `timedOut` 的
 可替换结构化命令失败结果——连同 `exit_code` 和 `replace_output: true`
-交给 PostTool Core（环境错误归因已下线）。成功的前台 Shell 结果若在结构化 `result.value` 中带有
-`stdout` 与非空 `stderr`，且渲染文本以宿主为这两段流生成的框架（stdout，随后是 `[stderr]` 段）
-开头，则只把较长的一段流交给 Core：长度相同时取 `stdout`，`stdout` 为空时即 `stderr`。替换值由压缩后的这段流、
-另一段流和渲染文本其后的宿主内容（如 `[exit code: N]`）重新拼成，并且只在整体变短时采用。被截断的流
+交给 PostTool Core（环境错误归因已下线）。可替换前台命令的结构化 `result.value` 若带有两段
+完整非空的流，且渲染文本以相应框架（标准输出，随后是 `[stderr]` 段）开头，则一起提交。
+DSH 恢复原有顺序、分隔符和尾部状态行（如 `[exit code: N]`），只在整体 UTF-8 字节数减少时采用替换值。
+空流和框架不匹配时沿用原有单流处理。被截断的流
 不交给 Core：`stdout` 被截断时整个结果提交渲染文本，较长的 `stderr` 被截断时同样如此；`stderr` 较短且被
 截断时，`stdout` 照常交给 Core，`stderr` 连同它的截断提示原样保留。其余结果仍提交渲染文本。普通成功结果与可替换
 结构化失败均声明恢复可用；Marker 中的

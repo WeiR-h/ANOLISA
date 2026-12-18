@@ -93,6 +93,7 @@ fn all_response_operations_round_trip_with_fixed_envelope() {
         }),
         Response::PostTool(PostToolResponse {
             output: "{}".into(),
+            stderr: None,
             disposition: Disposition::Applied,
             content_type: Some(ContentType::Json),
             applied_operations: vec![
