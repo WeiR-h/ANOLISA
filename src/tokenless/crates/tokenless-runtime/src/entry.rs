@@ -1510,7 +1510,14 @@ pub(crate) fn post_tool_with_store(
     } else {
         request
     };
-    let before_tokens = estimate_tokens(&request.content) as u64;
+    // Host framing is deliberately excluded from both sides of the one stats row.
+    let mut input = request.content.clone();
+    if request.result_kind == ResultKind::ShellStreams
+        && let Some(stderr) = &request.stderr
+    {
+        input.push_str(stderr);
+    }
+    let before_tokens = estimate_tokens(&input) as u64;
     let routed = if request.result_kind == ResultKind::Retrieve
         || (request.content_origin == ContentOrigin::CommandOutput
             && request
@@ -1547,35 +1554,36 @@ pub(crate) fn post_tool_with_store(
         (response, None, Vec::new(), None, None, None, None)
     } else {
         let thresholds = taxonomy::thresholds_for(request.content_origin);
-        let run = PostToolPipeline::run(
-            request,
-            &PostToolPipelineConfig {
-                timeout: RESPONSE_PIPELINE_TIMEOUT,
-                max_input_bytes: MAX_INPUT_BYTES,
-                min_input_chars: MIN_RESPONSE_CHARS,
-                error_min_input_chars: post_tool::DEFAULT_ERROR_MIN_CHARS,
-                compression_enabled: options.compression_enabled,
-                search_path_sharing_enabled: options.search_path_sharing_enabled,
-                diff_compression_enabled: options.diff_compression_enabled,
-                vcs_status_enabled: options.vcs_status_enabled,
-                vcs_log_enabled: options.vcs_log_enabled,
-                html_extraction_enabled: options.html_extraction_enabled,
-                browser_snapshot_enabled: options.browser_snapshot_enabled,
-                mixed_content_enabled: options.mixed_content_enabled,
-                stash_enabled: options.stash_enabled,
-                require_reversibility: true,
-                force_json: false,
-                allow_toon: true,
-                min_toon_chars: MIN_TOON_CHARS,
-                json: JsonCompressionConfig {
-                    truncate_strings_at: thresholds.truncate_strings_at,
-                    truncate_arrays_at: thresholds.truncate_arrays_at,
-                    max_depth: thresholds.max_depth,
-                    ..JsonCompressionConfig::default()
-                },
+        let config = PostToolPipelineConfig {
+            timeout: RESPONSE_PIPELINE_TIMEOUT,
+            max_input_bytes: MAX_INPUT_BYTES,
+            min_input_chars: MIN_RESPONSE_CHARS,
+            error_min_input_chars: post_tool::DEFAULT_ERROR_MIN_CHARS,
+            compression_enabled: options.compression_enabled,
+            search_path_sharing_enabled: options.search_path_sharing_enabled,
+            diff_compression_enabled: options.diff_compression_enabled,
+            vcs_status_enabled: options.vcs_status_enabled,
+            vcs_log_enabled: options.vcs_log_enabled,
+            html_extraction_enabled: options.html_extraction_enabled,
+            browser_snapshot_enabled: options.browser_snapshot_enabled,
+            mixed_content_enabled: options.mixed_content_enabled,
+            stash_enabled: options.stash_enabled,
+            require_reversibility: true,
+            force_json: false,
+            allow_toon: true,
+            min_toon_chars: MIN_TOON_CHARS,
+            json: JsonCompressionConfig {
+                truncate_strings_at: thresholds.truncate_strings_at,
+                truncate_arrays_at: thresholds.truncate_arrays_at,
+                max_depth: thresholds.max_depth,
+                ..JsonCompressionConfig::default()
             },
-            attached_store,
-        );
+        };
+        let run = if request.result_kind == ResultKind::ShellStreams {
+            PostToolPipeline::run_streams(request, &config, attached_store, before_tokens)
+        } else {
+            PostToolPipeline::run(request, &config, attached_store)
+        };
         if let Some(count) = run.stash_errors.filter(|count| *count > 0) {
             return Err(RuntimeError::StashWrite { count });
         }
@@ -1610,9 +1618,9 @@ pub(crate) fn post_tool_with_store(
         Disposition::Applied | Disposition::DryRun
     );
     let measured_output = if measured {
-        candidate.unwrap_or_else(|| request.content.clone())
+        candidate.unwrap_or_else(|| input.clone())
     } else {
-        request.content.clone()
+        input.clone()
     };
     let operation = if operations.contains(&AppliedOperation::Toon) {
         OperationType::CompressToon
@@ -1622,7 +1630,7 @@ pub(crate) fn post_tool_with_store(
     Ok(PostToolOutcome {
         stats: EntryStats {
             operation,
-            input: request.content.clone(),
+            input,
             measured_output,
             disposition: response.disposition,
             content_type: response

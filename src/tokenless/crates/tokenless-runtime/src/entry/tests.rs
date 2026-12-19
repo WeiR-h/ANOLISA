@@ -1674,6 +1674,7 @@ fn rtk_and_retrieve_results_bypass_post_tool_pipeline() {
             },
             exit_code: None,
             stderr: None,
+            max_result_bytes: None,
             original_command: None,
             cwd: None,
         };
@@ -2273,6 +2274,8 @@ fn vcs_log_entry_reports_storage_failure_even_with_lossless_stage1() {
     ));
 }
 
+mod shell_streams;
+
 fn post_tool_request(content: &str) -> PostToolRequest {
     PostToolRequest {
         result_kind: ResultKind::Tool,
@@ -2289,6 +2292,7 @@ fn post_tool_request(content: &str) -> PostToolRequest {
         },
         exit_code: None,
         stderr: None,
+        max_result_bytes: None,
         original_command: None,
         cwd: None,
     }

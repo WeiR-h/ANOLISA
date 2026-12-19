@@ -52,6 +52,7 @@ fn requests() -> Vec<RequestEnvelope> {
                 },
                 exit_code: None,
                 stderr: None,
+                max_result_bytes: None,
                 original_command: None,
                 cwd: None,
             }),
@@ -93,6 +94,7 @@ fn all_response_operations_round_trip_with_fixed_envelope() {
         }),
         Response::PostTool(PostToolResponse {
             output: "{}".into(),
+            stderr: None,
             disposition: Disposition::Applied,
             content_type: Some(ContentType::Json),
             applied_operations: vec![
@@ -424,6 +426,7 @@ fn v2_backward_compatible_optional_fields_and_replacement_capabilities_round_tri
             },
             exit_code: Some(101),
             stderr: Some("error[E0308]".into()),
+            max_result_bytes: None,
             original_command: Some("cargo test".into()),
             cwd: Some("/workspace".into()),
         }),

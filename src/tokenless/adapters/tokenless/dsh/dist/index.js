@@ -232,29 +232,16 @@ function renderShellStreams(stdout, stderr) {
   return body
 }
 
-/** Put a shortened stderr back between its section marker and the host tail.
- *
- * The host starts the status markers behind the stream on a new line, adding
- * one only when the stderr text did not end with it. Keep exactly that break.
- */
-function renderDominantStderr(head, stderr, hostTail) {
+/** Preserve a status-line break if the rewritten stderr changed its ending. */
+function renderWithTail(stdout, stderr, hostTail) {
+  const body = renderShellStreams(stdout, stderr)
   const tail = hostTail.startsWith('\n') ? hostTail.slice(1) : hostTail
-  const body = head + stderr
   if (tail.length === 0 || body.endsWith('\n')) return body + tail
   return `${body}\n${tail}`
 }
 
-/** Return the dominant stream of a foreground shell result and its host framing.
- *
- * A result beside a non-empty stderr is split only when the host text starts
- * with the frame rebuilt from both streams. The longer stream, stdout on a tie,
- * is the one offered to Core; the other stays verbatim in its own section. The
- * host places a truncation notice behind the text of a truncated stream, so
- * that stream is never offered: a truncated stdout keeps the rendered path, and
- * so does a truncated stderr when stderr is the longer stream. When stdout is
- * offered, a truncated stderr and its notice ride in the host tail. Anything
- * else the host rendered, such as another framing or a
- * placeholder, keeps the rendered-text path so no host output is dropped.
+/** Only trust a structured foreground value that matches the host rendering.
+ * Keep truncated streams and their notices on the existing single-text path.
  */
 function structuredShellStreams(value, rendered) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -271,15 +258,27 @@ function structuredShellStreams(value, rendered) {
   const frame = renderShellStreams(stdout.text, stderr.text)
   if (!rendered.startsWith(frame)) return undefined
   return {
-    stderrLeads,
-    // The stream offered to Core.
-    primary: stderrLeads ? stderr.text : stdout.text,
+    stdout: stdout.text,
     stderr: stderr.text,
-    // Host text ahead of a dominant stderr: stdout, the separating newline
-    // and the section marker.
-    head: stderrLeads ? frame.slice(0, frame.length - stderr.text.length) : '',
+    split: stdout.text.length > 0 && stderr.truncated !== true,
     hostTail: rendered.slice(frame.length),
   }
+}
+
+function renderResponse(streams, response, rendered) {
+  if (!streams) return response.output
+  let updated
+  if (streams.split) {
+    if (!response.output || typeof response.stderr !== 'string' || !response.stderr) return undefined
+    updated = response.stderr === streams.stderr
+      ? renderShellStreams(response.output, streams.stderr) + streams.hostTail
+      : renderWithTail(response.output, response.stderr, streams.hostTail)
+  } else if (!streams.stdout) {
+    updated = renderWithTail('', response.output, streams.hostTail)
+  } else {
+    updated = renderShellStreams(response.output, streams.stderr) + streams.hostTail
+  }
+  return Buffer.byteLength(updated, 'utf8') < Buffer.byteLength(rendered, 'utf8') ? updated : undefined
 }
 
 /** Extract the failure payload while leaving diagnostic classification to Core. */
@@ -395,9 +394,19 @@ function runTokenless(binary, request, options) {
 /** Run one lifecycle operation and reject malformed transport responses. */
 async function runOperation(request, exec, config) {
   try {
+    const maxBuffer = positiveInteger(valueOr(config, 'maxBuffer', undefined), DEFAULT_MAX_BUFFER)
+    if (request.operation === 'post_tool' && request.input.result_kind === 'shell_streams') {
+      // Reserve the CLI envelope and its trailing LF. Core accounts for the
+      // encoded result, including JSON escapes and recovery instructions.
+      const { protocol_version, operation, attribution } = request
+      const envelope = JSON.stringify({ protocol_version, operation, attribution, result: {} })
+      const overhead = Buffer.byteLength(envelope, 'utf8') - 2 + 1
+      if (maxBuffer <= overhead) return undefined
+      request.input.max_result_bytes = maxBuffer - overhead
+    }
     const stdout = await runTokenless(tokenlessBinary(config), request, {
       timeout: positiveInteger(valueOr(config, 'timeoutMs', undefined), DEFAULT_TIMEOUT_MS),
-      maxBuffer: positiveInteger(valueOr(config, 'maxBuffer', undefined), DEFAULT_MAX_BUFFER),
+      maxBuffer,
       encoding: 'utf8',
       windowsHide: true,
       signal: exec.signal,
@@ -577,13 +586,12 @@ export function apply(ctx, config = {}) {
       if (!compressionEnabled || exec.parent !== undefined) return decision
       const effectiveContent = decision.content ?? result.content
       const rendered = singleText(effectiveContent)
-      const streams = decision.content === undefined && isCommand
-        && rendered !== undefined
+      if (rendered === undefined) return decision
+      const retrieveResult = isTokenlessRetrieveCommand(exec.name, exec.arguments)
+      const streams = decision.content === undefined && isCommand && !rtkOutput && !retrieveResult
         ? structuredShellStreams(effectiveValue, rendered)
         : undefined
-      const content = streams ? streams.primary : rendered
-      if (content === undefined) return decision
-      const retrieveResult = isTokenlessRetrieveCommand(exec.name, exec.arguments)
+      const content = streams ? streams.stdout || streams.stderr : rendered
       const request = postToolRequest(
         exec,
         config,
@@ -591,9 +599,10 @@ export function apply(ctx, config = {}) {
         status,
         contentOrigin(exec.name),
         true,
-        retrieveResult ? 'retrieve' : 'tool',
+        retrieveResult ? 'retrieve' : (streams?.split ? 'shell_streams' : 'tool'),
         !retrieveResult && tokenlessRetrieveCommandAvailable(config),
       )
+      if (streams?.split) request.input.stderr = streams.stderr
       if (rtkOutput) {
         request.input.output_optimization = 'rtk'
         request.input.capabilities.recovery = { kind: 'none' }
@@ -602,22 +611,11 @@ export function apply(ctx, config = {}) {
       if (response?.disposition !== 'applied' || typeof response.output !== 'string') {
         return decision
       }
-      if (streams) {
-        // Keep the other stream and whatever the host rendered around the
-        // frame, such as its trailing exit-code line, and only shrink the
-        // model-visible UTF-8 payload relative to the rendered text.
-        const updated = (streams.stderrLeads
-          ? renderDominantStderr(streams.head, response.output, streams.hostTail)
-          : renderShellStreams(response.output, streams.stderr) + streams.hostTail)
-        if (Buffer.byteLength(updated, 'utf8') >= Buffer.byteLength(rendered, 'utf8')) return decision
-        return {
-          ...decision,
-          content: [{ type: 'text', text: updated }],
-        }
-      }
+      const updated = renderResponse(streams, response, rendered)
+      if (updated === undefined) return decision
       return {
         ...decision,
-        content: [{ type: 'text', text: response.output }],
+        content: [{ type: 'text', text: updated }],
       }
     }
 
@@ -646,26 +644,32 @@ export function apply(ctx, config = {}) {
       && singleErrorText !== undefined
       && singleErrorText.length > 0
     ) {
+      const streams = decision.content === undefined && !rtkOutput
+        ? structuredShellStreams(effectiveValue, singleErrorText)
+        : undefined
       const request = postToolRequest(
         exec,
         config,
-        singleErrorText,
+        streams?.split ? streams.stdout : singleErrorText,
         'error',
         contentOrigin(exec.name),
         true,
-        'tool',
+        streams?.split ? 'shell_streams' : 'tool',
         !rtkOutput && tokenlessRetrieveCommandAvailable(config),
         { exitCode: parsedExit },
       )
+      if (streams?.split) request.input.stderr = streams.stderr
       if (rtkOutput) {
         request.input.output_optimization = 'rtk'
         request.input.capabilities.recovery = { kind: 'none' }
       }
       const response = await runOperation(request, exec, config)
       if (response?.disposition === 'applied' && typeof response.output === 'string') {
+        const updated = renderResponse(streams?.split ? streams : undefined, response, singleErrorText)
+        if (updated === undefined) return decision
         return {
           ...decision,
-          content: [{ type: 'text', text: response.output }],
+          content: [{ type: 'text', text: updated }],
         }
       }
       const diagnostic = response?.disposition === 'tool_error'

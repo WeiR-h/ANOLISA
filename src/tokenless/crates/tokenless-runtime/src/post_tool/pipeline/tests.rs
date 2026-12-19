@@ -564,6 +564,7 @@ fn request(content: &str) -> PostToolRequest {
         },
         exit_code: None,
         stderr: None,
+        max_result_bytes: None,
         original_command: None,
         cwd: None,
     }

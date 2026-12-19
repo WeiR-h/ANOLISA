@@ -2,6 +2,7 @@
 
 import json
 import sys
+from dataclasses import replace
 from types import ModuleType
 
 from hook_utils import (
@@ -17,7 +18,7 @@ from hook_utils import (
     skip,
     warn,
 )
-from result_utils import post_tool_payload_fields
+from result_utils import ShellFrame, post_tool_payload_fields
 
 _PRE_TOOL_TIMEOUT = 8
 
@@ -167,15 +168,34 @@ def post_tool(adapter: ModuleType, agent_id: str) -> None:
         command=result.command if isinstance(result.command, str) else None,
         exit_code=exit_code,
     )
+    frame = result.recompose
+    split = (
+        isinstance(frame, ShellFrame)
+        and replace_output
+        and not is_retrieve_cmd
+        and optimization == "none"
+    )
+    if split:
+        request["input"].update(result_kind="shell_streams", stderr=frame.stderr)
     response = run_compress(binary, request, 8, "post_tool")
     message = (response.get("additional_context") or "") if response is not None else ""
     output = response.get("output") if response is not None else None
+    stderr = response.get("stderr") if response is not None else None
     if response is None or response.get("disposition") != "applied":
         payload = adapter.diagnostic_output(message)
     elif not isinstance(output, str) or not output:
         warn("tokenless compress returned no output. Passing through unchanged.")
         payload = adapter.diagnostic_output(message)
+    elif split and (
+        not isinstance(stderr, str)
+        or not stderr
+        or len(output.encode()) + len(stderr.encode())
+        >= len(content.encode()) + len(frame.stderr.encode())
+    ):
+        payload = adapter.diagnostic_output(message)
     else:
+        if split:
+            result.recompose = replace(frame, stderr=stderr)
         payload = adapter.response_output(data, result, output, message)
     print(json.dumps(payload, ensure_ascii=False))
 

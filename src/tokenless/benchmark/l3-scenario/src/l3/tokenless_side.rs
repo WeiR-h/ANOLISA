@@ -211,6 +211,7 @@ pub fn run_with_recovery(
                 content_origin: origin,
                 command,
                 output_optimization: OutputOptimization::None,
+                max_result_bytes: None,
                 capabilities: PostToolCapabilities {
                     replace_output: true,
                     replace_with_text: true,

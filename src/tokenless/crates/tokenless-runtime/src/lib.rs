@@ -867,6 +867,7 @@ pub fn compress_response_with_store(
         },
         exit_code: None,
         stderr: None,
+        max_result_bytes: None,
         original_command: None,
         cwd: None,
     };
