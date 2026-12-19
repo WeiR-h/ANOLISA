@@ -751,6 +751,8 @@ fn git_section_path(header: &str, old: &str, new: &str, mode: fold::FileMode) ->
 
     // With no prefixes, Git lists the same path twice in the diff header,
     // including when one of the file headers is /dev/null.
+    // Identical custom prefixes also look like part of the path here.
+    // Only the basename is safe to use for classification.
     let unprefixed = match mode {
         fold::FileMode::Modified if old == new => Some(old),
         fold::FileMode::New if old == "/dev/null" => Some(new),

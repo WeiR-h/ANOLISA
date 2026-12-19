@@ -138,8 +138,14 @@ keys (each storing that section's exact raw received bytes):
 - Large whole-file deletions (`deleted file mode` with more than 150 deleted lines; `-`
   lines inside modified files are never folded).
 
-Text diffs from `git diff --no-prefix` or Git's `diff.noprefix=true` setting use the same
-context cropping and per-file folding when the headers identify the file.
+For Git text patches, context cropping and per-file folding depend on the paths in the
+headers. The headers must identify the same repository path, ignoring `/dev/null` for
+additions and deletions. Git can repeat the path without prefixes (`git diff --no-prefix`
+or `diff.noprefix=true`), or use one of these prefix pairs in either order (`git diff -R`):
+`a/` and `b/`, `c/` and `i/`, `c/` and `w/`, `i/` and `w/`, or `o/` and `w/`. The actual
+prefixes count even when set manually. Identical prefixes look like part of the path in a
+patch without prefixes. Other distinct pairs, including `1/` and `2/`
+from `git diff --no-index` with `diff.mnemonicPrefix`, pass through this stage.
 
 Each folded section must individually shrink bytes and characters and save at least 32
 estimated tokens after accounting for its replacement stub and recovery instruction. When
@@ -151,10 +157,6 @@ adopted only when bytes and characters decrease and the heuristic token estimate
 least 16 tokens, including the notice and recovery instruction (and at least 16 tokens
 beyond Stage 1 cleanup when Stage 1 ran). This estimate uses no runtime tokenizer and does
 not guarantee a reduction for every model tokenizer.
-
-Git text patches for the same repository path support the default `a/` and `b/` prefixes
-and the mnemonic prefix pairs from `diff.mnemonicPrefix`, including reverse output from
-`git diff -R`.
 
 Stage 1 emits `terminal_cleanup` with `lossless` recoverability and never folds files;
 Stage 2 emits `terminal_cleanup` (when ANSI sequences were stripped) and `diff_reduction`

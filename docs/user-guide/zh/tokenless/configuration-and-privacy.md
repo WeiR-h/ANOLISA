@@ -124,8 +124,13 @@ Stash 折叠（每条 Stash 保存该文件段完整的原始接收字节）：
   `do not edit` 或 `@generated`），且正文不少于 80 行。
 - 超大整文件删除（`deleted file mode` 且删除行超过 150 行；普通修改文件内的 `-` 行绝不折叠）。
 
-`git diff --no-prefix` 或 Git 的 `diff.noprefix=true` 设置生成的文本补丁，只要文件头能确认路径，
-也可使用同样的上下文裁剪与逐文件折叠。
+Git 文本补丁能否裁剪上下文和逐文件折叠，取决于补丁头中的路径。除新增或删除文件时的
+`/dev/null` 外，文件头必须指向仓库中的同一路径。Git 可以重复不带前缀的路径
+（`git diff --no-prefix` 或 `diff.noprefix=true`），也可以使用以下任一对前缀，顺序可反转
+（`git diff -R`）：`a/` 与 `b/`、`c/` 与 `i/`、`c/` 与 `w/`、`i/` 与 `w/`、`o/` 与 `w/`。
+手动指定前缀时也以补丁头为准。两侧相同的前缀与无前缀补丁中的路径组成部分无法区分。
+其他两个不同前缀的组合会在此阶段原样透传，例如启用
+`diff.mnemonicPrefix` 后 `git diff --no-index` 生成的 `1/` 与 `2/`。
 
 每个被折叠文件段在计入占位说明与恢复指令后，须单独实现字节数、字符数严格下降且至少净省 32
 个估算 token。当 Stage 2 同时对非折叠段执行了上下文裁剪或 Stage 2 清理时，顶部共享 Stash
@@ -134,9 +139,6 @@ Stash 折叠（每条 Stash 保存该文件段完整的原始接收字节）：
 字节数与字符数下降、且计入说明和恢复指令后至少节省 16 个估算 token（若 Stage 1 已产生无损
 清理候选，则需较 Stage 1 再净省至少 16 个 token）时采用。此估算不调用运行时 tokenizer，不能
 保证对所有模型 tokenizer 都减少 token。
-
-当 Git 文本补丁的源路径和目标路径指向同一仓库文件时，支持默认的 `a/` 与 `b/` 前缀及
-`diff.mnemonicPrefix` 产生的助记前缀，也支持 `git diff -R` 产生的反向补丁。
 
 Stage 1 上报 `terminal_cleanup` 且恢复等级为 `lossless`，从不折叠文件；Stage 2 按实际操作
 上报 `terminal_cleanup`（清理了 ANSI）与 `diff_reduction`（裁剪了未修改上下文或折叠了高体积

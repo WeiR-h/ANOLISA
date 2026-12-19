@@ -2452,14 +2452,20 @@ fn git_prefixes_fold_added_and_deleted_paths_with_git_quoting() {
         writeln!(added, "+{row}").unwrap();
         writeln!(removed, "-{row}").unwrap();
     }
-    let added = format!(
-        "diff --git {left} {right}\n\
-         new file mode 100644\n\
-         index 0000000..1111111\n\
-         --- /dev/null\n\
-         +++ {right}\t\n\
-         @@ -0,0 +1,35 @@\n{added}"
-    );
+    let added_file = |from: &str, to: &str| {
+        format!(
+            "diff --git {from} {to}\n\
+             new file mode 100644\n\
+             index 0000000..1111111\n\
+             --- /dev/null\n\
+             +++ {to}\t\n\
+             @@ -0,0 +1,35 @@\n{added}"
+        )
+    };
+    let reverse_added = added_file(&right, &left);
+    // With identical prefixes this is also a no-prefix diff in directory w.
+    let same_prefix = added_file(&right, &right);
+    let added = added_file(&left, &right);
     let deleted = format!(
         "diff --git {right} {left}\n\
          deleted file mode 100644\n\
@@ -2468,14 +2474,20 @@ fn git_prefixes_fold_added_and_deleted_paths_with_git_quoting() {
          +++ /dev/null\n\
          @@ -1,35 +0,0 @@\n{removed}"
     );
-    for (input, mark) in [(&added, "+35"), (&deleted, "-35")] {
+    for (input, mark) in [
+        (&added, "+35"),
+        (&reverse_added, "+35"),
+        (&same_prefix, "+35"),
+        (&deleted, "-35"),
+    ] {
         let store = InMemoryStore::new();
         let outcome = DiffCompressor.compress(input, Some(&store));
         assert!(
             outcome
                 .output
                 .contains(&format!("[Folded lockfile: {mark} lines.")),
-            "expected file fold for {mark}"
+            "expected file fold for {mark} in {:?}",
+            input.lines().next()
         );
         assert_eq!(outcome.stash_writes.len(), 1);
         assert_eq!(
@@ -2491,6 +2503,9 @@ fn git_prefixes_fold_added_and_deleted_paths_with_git_quoting() {
     for input in [
         added.replacen(&left, "\"i/unrelated/Cargo.lock\"", 1),
         added.replace("i/caf", "x/caf"),
+        reverse_added.replacen(&right, "\"w/unrelated/Cargo.lock\"", 1),
+        reverse_added.replace("w/caf", "x/caf"),
+        same_prefix.replacen(&right, "\"w/unrelated/Cargo.lock\"", 1),
         deleted.replacen(&left, "\"i/unrelated/Cargo.lock\"", 1),
         deleted.replace("i/caf", "x/caf"),
     ] {
