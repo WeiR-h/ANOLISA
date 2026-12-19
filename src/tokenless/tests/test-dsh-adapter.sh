@@ -39,18 +39,28 @@ writeFileSync(
     '  if (mode === "fail") process.exit(7);\n' +
     '  if (mode === "timeout") { setTimeout(() => {}, 10000); return; }\n' +
     '  if (mode === "invalid") { process.stdout.write("{"); return; }\n' +
+    '  function applied(output) {\n' +
+    '    const result = { output, disposition: "applied" };\n' +
+    '    if (request.input.result_kind === "shell_streams" && mode !== "incomplete") {\n' +
+    '      const { content, stderr } = request.input;\n' +
+    '      result.stderr = stderr;\n' +
+    '      if (content.length < stderr.length) Object.assign(result, { output: content, stderr: output });\n' +
+    '      if (mode === "both") Object.assign(result, { output, stderr: "short log" });\n' +
+    '    }\n' +
+    '    return result;\n' +
+    '  }\n' +
     '  if (mode === "applied-terminated" && request.operation === "post_tool") {\n' +
-    '    process.stdout.write(JSON.stringify({ protocol_version: 2, operation: request.operation, attribution: request.attribution, result: { output: "{\\"ok\\":true}\\n", disposition: "applied" } }));\n' +
+    '    process.stdout.write(JSON.stringify({ protocol_version: 2, operation: request.operation, attribution: request.attribution, result: applied("{\\"ok\\":true}\\n") }));\n' +
     '    return;\n' +
     '  }\n' +
     '  if (mode === "applied-multibyte" && request.operation === "post_tool") {\n' +
-    '    process.stdout.write(JSON.stringify({ protocol_version: 2, operation: request.operation, attribution: request.attribution, result: { output: "界".repeat(8), disposition: "applied" } }));\n' +
+    '    process.stdout.write(JSON.stringify({ protocol_version: 2, operation: request.operation, attribution: request.attribution, result: applied("界".repeat(8)) }));\n' +
     '    return;\n' +
     '  }\n' +
     '  const result = request.operation === "pre_tool"\n' +
     '    ? { arguments: { ...request.input.arguments, command: "tokenless rtk git status" }, action: "block_and_suggest", output_optimization: "rtk" }\n' +
-    '    : ["applied", "wrong-version", "future-version"].includes(mode)\n' +
-    '    ? { output: "{\\"ok\\":true}", disposition: "applied" }\n' +
+    '    : ["applied", "both", "incomplete", "wrong-version", "future-version"].includes(mode)\n' +
+    '    ? applied("{\\"ok\\":true}")\n' +
     '    : mode === "tool-error"\n' +
     '      ? { output: request.input.content, disposition: "tool_error", additional_context: "Install the missing dependency and retry." }\n' +
     '      : { output: request.input.content, disposition: "passthrough" };\n' +
@@ -276,8 +286,8 @@ function renderResult(stdout, stderr, markers = []) {
   return body + markers.join('\n')
 }
 
-// Successful foreground shell output with both streams compresses the longer
-// one and re-renders the framing when that shrinks output. Stdout usually ends
+// A successful foreground shell result offers both streams in one request.
+// The host only replaces a smaller rendered result. Stdout usually ends
 // with a newline, so no extra one separates the sections.
 const shellSuccessExec = { ...exec, name: 'Bash', arguments: { command: 'cargo test' } }
 const shellStdout = 'compiler output line\n'.repeat(40)
@@ -307,7 +317,25 @@ assert.equal(shellRequest.input.status, 'success')
 assert.equal(shellRequest.input.content_origin, 'command_output')
 assert.equal(shellRequest.input.capabilities.replace_output, true)
 assert.equal(shellRequest.input.capabilities.replace_with_text, true)
-assert.equal(shellRequest.input.result_kind, 'tool')
+assert.equal(shellRequest.input.result_kind, 'shell_streams')
+assert.equal(shellRequest.input.stderr, shellStderr)
+
+// The limit covers UTF-8 envelope bytes as well as the trailing CLI newline.
+clearRequests()
+const boundedShell = register({ tokenlessBin: binary, maxBuffer: 4096 })
+await boundedShell(
+  { ...shellSuccessExec, callId: '任务-🧩' },
+  success(renderResult(shellStdout, shellStderr), shellValue()),
+  async () => ({ kind: 'accept' }),
+)
+const boundedRequest = requests()[0].request
+const wire = JSON.stringify({
+  protocol_version: 2,
+  operation: 'post_tool',
+  attribution: boundedRequest.attribution,
+  result: {},
+}) + '\n'
+assert.equal(boundedRequest.input.max_result_bytes + Buffer.byteLength(wire) - 2, 4096)
 
 // Stdout that does not end with a newline gets the separating newline.
 const unterminatedStdout = 'compiler output without final newline'
@@ -459,10 +487,7 @@ assert.equal(
   renderResult(shellStdout, shellStderr),
 )
 
-// A result whose stderr is longer than its stdout offers stderr, the stream
-// that carries most of the text. Stdout, the section marker and the host tail
-// stay verbatim, so stderr-heavy successes such as install logs keep their
-// compression instead of handing Core a three-byte stdout.
+// A host-delimited pair is sent once even if only stderr benefits.
 const brief = 'ok\n'
 const heavyStderr = 'warning: unused variable\n'.repeat(40)
 const stderrValue = (stdout, stderr = heavyStderr, truncated = false) => ({
@@ -480,11 +505,35 @@ assert.deepEqual(heavyApplied.content, [{
   text: renderResult(brief, '{"ok":true}'),
 }])
 const heavyRequest = requests()[0].request
-assert.equal(heavyRequest.input.content, heavyStderr)
+assert.equal(heavyRequest.input.content, brief)
+assert.equal(heavyRequest.input.stderr, heavyStderr)
 assert.equal(heavyRequest.input.status, 'success')
 assert.equal(heavyRequest.input.content_origin, 'command_output')
 assert.equal(heavyRequest.input.capabilities.replace_output, true)
 assert.equal(heavyRequest.input.capabilities.replace_with_text, true)
+
+process.env.TOKENLESS_TEST_MODE = 'both'
+clearRequests()
+const both = await listener(
+  shellSuccessExec,
+  success(renderResult(shellStdout, heavyStderr, ['[exit code: 0]']), stderrValue(shellStdout)),
+  async () => ({ kind: 'accept' }),
+)
+assert.deepEqual(both.content, [{
+  type: 'text',
+  text: renderResult('{"ok":true}', 'short log', ['[exit code: 0]']),
+}])
+assert.equal(requests().length, 1)
+assert.equal(requests()[0].request.input.content, shellStdout)
+assert.equal(requests()[0].request.input.stderr, heavyStderr)
+process.env.TOKENLESS_TEST_MODE = 'incomplete'
+const incomplete = { kind: 'accept' }
+assert.strictEqual(await listener(
+  shellSuccessExec,
+  success(renderResult(shellStdout, heavyStderr), stderrValue(shellStdout)),
+  async () => incomplete,
+), incomplete)
+process.env.TOKENLESS_TEST_MODE = 'applied'
 
 // Empty stdout leaves stderr as the only stream, behind its section marker.
 clearRequests()
@@ -509,7 +558,8 @@ assert.deepEqual(bareApplied.content, [{
   type: 'text',
   text: renderResult(bareStdout, '{"ok":true}'),
 }])
-assert.equal(requests()[0].request.input.content, heavyStderr)
+assert.equal(requests()[0].request.input.content, bareStdout)
+assert.equal(requests()[0].request.input.stderr, heavyStderr)
 
 // Status markers behind a dominant stderr survive the re-render.
 for (const markers of [['[exit code: 1]'], ['[timed out after 5000ms]', '[exit code: 1]']]) {
@@ -523,10 +573,10 @@ for (const markers of [['[exit code: 1]'], ['[timed out after 5000ms]', '[exit c
     type: 'text',
     text: renderResult(brief, '{"ok":true}', markers),
   }])
-  assert.equal(requests()[0].request.input.content, heavyStderr)
+  assert.equal(requests()[0].request.input.stderr, heavyStderr)
 }
 
-// Streams of equal length keep stdout as the offered stream.
+// Core may leave stderr unchanged even with equal-length streams.
 const tied = 'same length stream\n'
 clearRequests()
 const tiedApplied = await listener(
@@ -548,7 +598,7 @@ assert.strictEqual(await listener(
   success(renderResult('hi', 'warn'), stderrValue('hi', 'warn')),
   async () => tinyDecision,
 ), tinyDecision)
-assert.equal(requests()[0].request.input.content, 'warn')
+assert.equal(requests()[0].request.input.stderr, 'warn')
 
 // A replacement exactly as long as the rendered text keeps the original too.
 const equalStdout = 'same length\n'
@@ -661,7 +711,7 @@ assert.deepEqual(plainStderrApplied.content, [{
   type: 'text',
   text: renderResult(brief, '{"ok":true}\n', ['[exit code: 1]']),
 }])
-assert.equal(requests()[0].request.input.content, unterminatedStderr)
+assert.equal(requests()[0].request.input.stderr, unterminatedStderr)
 process.env.TOKENLESS_TEST_MODE = 'applied'
 
 // A CLI found only through an absolute plugin path cannot support the bare

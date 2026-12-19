@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -1160,6 +1160,29 @@ class TokenlessSdkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("post_tool_replacement", caps)
             else:
                 self.assertEqual(caps["post_tool_replacement"], expected)
+
+    async def test_shell_streams_keep_stderr_separate(self) -> None:
+        sdk = self.sdk(rtk_enabled=False)
+        request = PostToolRequest(
+            result_kind=ResultKind.SHELL_STREAMS,
+            tool_name="Bash",
+            content=json.dumps(
+                [{"id": i, "label": "record"} for i in range(50)], indent=2
+            ),
+            stderr="unchanged warning\n",
+            status=ToolResultStatus.SUCCESS,
+            content_origin=ContentOrigin.COMMAND_OUTPUT,
+            output_optimization=OutputOptimization.NONE,
+            capabilities=PostToolCapabilities(True, RecoveryMethod(), True),
+            attribution=Attribution("sdk-agent", "sdk-session", "split"),
+        )
+        response = await sdk.post_tool(request)
+        self.assertNotEqual(response.output, request.content)
+        self.assertEqual(response.stderr, request.stderr)
+        limited = await sdk.post_tool(replace(request, max_result_bytes=1))
+        self.assertEqual(limited.output, request.content)
+        self.assertEqual(limited.stderr, request.stderr)
+        self.assertEqual(limited.disposition.value, "passthrough")
 
     async def test_post_tool_optional_error_fields_wire_encoding(self) -> None:
         sdk = self.sdk(rtk_enabled=False)

@@ -9,6 +9,19 @@ from dataclasses import dataclass
 from hook_utils import SHELL_TOOLS, SKIP_TOOLS, skip, try_parse_json
 
 
+@dataclass(frozen=True)
+class ShellFrame:
+    """Host-owned framing for two unambiguously separated output streams."""
+
+    prefix: str
+    separator: str
+    stderr: str
+    suffix: str
+
+    def __call__(self, stdout: str) -> str:
+        return f"{self.prefix}{stdout}{self.separator}{self.stderr}{self.suffix}"
+
+
 @dataclass
 class ToolResult:
     """Normalized model content and the capabilities of its replacement slot."""

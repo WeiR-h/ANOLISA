@@ -1,5 +1,7 @@
 //! Runtime-owned PostTool content dispatch and arbitration.
 
+mod streams;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -598,6 +600,7 @@ impl PostToolPipeline {
         PostToolRun {
             response: PostToolResponse {
                 output,
+                stderr: None,
                 disposition,
                 content_type: Some(if json_candidate {
                     ContentType::Json

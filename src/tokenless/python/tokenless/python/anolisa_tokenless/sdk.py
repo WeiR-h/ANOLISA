@@ -147,9 +147,10 @@ class OutputOptimization(StrEnum):
 
 
 class ResultKind(StrEnum):
-    """Whether PostTool is processing an ordinary or Retrieve result."""
+    """Shape and routing of the PostTool result."""
 
     TOOL = "tool"
+    SHELL_STREAMS = "shell_streams"
     RETRIEVE = "retrieve"
 
 
@@ -421,9 +422,7 @@ class PostToolRequest:
     #: Level E1/E2 error compression and requires a Core supporting Protocol v2
     #: optional error fields.
     exit_code: int | None = None
-    #: Reserved Protocol v2 field for a separate ``stderr`` stream when a host
-    #: keeps ``stderr`` out of band. Currently unconsumed by Core; omitted on
-    #: the wire when ``None``.
+    #: Separate stderr for SHELL_STREAMS requests. Ignored for other result kinds.
     stderr: str | None = None
     #: Unmodified user/agent shell command prior to PreTool rewriting, if
     #: tracked by the host adapter. Checked alongside ``command`` against
@@ -432,11 +431,16 @@ class PostToolRequest:
     #: Reserved Protocol v2 field for the command working directory. Currently
     #: unconsumed by Core; omitted on the wire when ``None``.
     cwd: str | None = None
+    #: Optional serialized result byte limit for SHELL_STREAMS replacements.
+    max_result_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if not self.tool_name:
             raise ValueError("tool_name must not be empty")
-        if self.attribution.tool_use_id is None and self.result_kind == ResultKind.TOOL:
+        if (
+            self.attribution.tool_use_id is None
+            and self.result_kind != ResultKind.RETRIEVE
+        ):
             raise ValueError("tool_use_id is required for PostTool tool results")
 
 
@@ -454,6 +458,7 @@ class PostToolResponse:
     stash_keys: tuple[str, ...]
     tokenizer_id: str
     additional_context: str | None
+    stderr: str | None = None
 
 
 @dataclass(frozen=True)
@@ -593,6 +598,8 @@ class TokenlessSdk:
             payload["exit_code"] = request.exit_code
         if request.stderr is not None:
             payload["stderr"] = request.stderr
+        if request.max_result_bytes is not None:
+            payload["max_result_bytes"] = request.max_result_bytes
         if request.original_command is not None:
             payload["original_command"] = request.original_command
         if request.cwd is not None:
@@ -617,6 +624,7 @@ class TokenlessSdk:
             stash_keys=tuple(value["stash_keys"]),
             tokenizer_id=value["tokenizer_id"],
             additional_context=value.get("additional_context"),
+            stderr=value.get("stderr"),
         )
 
     async def retrieve(self, request: RetrieveRequest) -> RetrieveResponse:

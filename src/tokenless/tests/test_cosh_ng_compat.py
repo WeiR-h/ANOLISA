@@ -166,6 +166,10 @@ def _create_mock_tokenless(tmpdir: Path, behavior: str = "compress") -> Path:
                 "stash_keys": [],
                 "tokenizer_id": "heuristic-v1",
             }
+            if operation_input["result_kind"] == "shell_streams":
+                stderr = operation_input["stderr"]
+                if os.environ.get("OMIT_STREAM") != "1":
+                    result["stderr"] = stderr[:20] if len(stderr) >= 200 else stderr
             if additional_context:
                 result["additional_context"] = additional_context
             print(json.dumps({
@@ -187,7 +191,7 @@ def _create_mock_tokenless(tmpdir: Path, behavior: str = "compress") -> Path:
             sys.exit(0)
         if (not operation_input["capabilities"]["replace_output"]
                 or operation_input.get("content_origin") == "file_content"
-                or len(content) < 200):
+                or max(len(content), len(operation_input.get("stderr", ""))) < 200):
             respond(content, "passthrough")
             sys.exit(0)
     """)
@@ -911,12 +915,24 @@ class TestCoshNGCompressResponseIntegration(CompressHookTestCase):
                         env_overrides={"COSH_NG_VERSION": "0.6.0"},
                     )
                     specific = out.get("hookSpecificOutput", {})
-                    # Only the stream was shortened; the banner and the other
-                    # framing came back unchanged.
+                    # Both streams may shrink. The banner and exit line must survive.
+                    expected = framed.replace(stream, stream[:20], 1)
+                    if label == "stdout and stderr":
+                        expected = expected.replace(stderr, stderr[:20])
                     self.assertEqual(
                         specific.get("updatedToolResponse"),
-                        f"{banner}{framed.replace(stream, stream[:20], 1)}",
+                        f"{banner}{expected}",
                     )
+
+    def test_incomplete_stream_response_keeps_the_original_frame(self):
+        framed = "o" * 500 + "\n[stderr]\n" + "w" * 400
+        self.assertEqual(
+            self._run_hook(
+                {"tool_name": "shell", "tool_response": {"llmContent": framed}},
+                env_overrides={"COSH_NG_VERSION": "0.21.0", "OMIT_STREAM": "1"},
+            ),
+            {},
+        )
 
     def test_longer_stderr_is_compressed_without_losing_short_stdout(self):
         """A short stdout must not hide a compressible stderr stream from Core."""
@@ -937,7 +953,9 @@ class TestCoshNGCompressResponseIntegration(CompressHookTestCase):
         )
 
         request = json.loads((self.home / "request.json").read_text())
-        self.assertEqual(request["input"]["content"], stderr)
+        self.assertEqual(request["input"]["result_kind"], "shell_streams")
+        self.assertEqual(request["input"]["content"], stdout)
+        self.assertEqual(request["input"]["stderr"], stderr)
         self.assertEqual(
             out["hookSpecificOutput"]["updatedToolResponse"],
             f"{stdout}\n[stderr]\n{stderr[:20]}",
@@ -1005,10 +1023,11 @@ class TestCoshNGCompressResponseIntegration(CompressHookTestCase):
                     env_overrides={"COSH_NG_VERSION": "0.21.0"},
                 )
                 specific = out.get("hookSpecificOutput", {})
-                self.assertEqual(
-                    specific.get("updatedToolResponse"),
-                    framed.replace(stream, stream[:20], 1),
-                )
+                expected = framed.replace(stream, stream[:20], 1)
+                if stream == head or stream == head + "\n":
+                    expected = expected.replace(warning + "\n", warning[:20])
+                    expected = expected.replace(warning, warning[:20])
+                self.assertEqual(specific.get("updatedToolResponse"), expected)
 
     def test_cosh_ng_wrapped_string_response(self):
         """A JSON-string wrapper is unwrapped; only llmContent is compressed."""
