@@ -680,7 +680,8 @@ def apply_capacity_rejected_metrics(report: dict[str, Any], count: int | None) -
 
 def _validation_passed(report: dict[str, Any], minimum: float) -> bool:
     return (
-        report["completeness_ratio"] >= minimum
+        "capture_read_error" not in report
+        and report["completeness_ratio"] >= minimum
         and (report["token_accuracy"] is None or report["token_accuracy"] >= minimum)
         and report.get("conflicts", 0) == 0
     )
@@ -746,6 +747,7 @@ def wait_for_streaming_report(
     ffi_offset = 0
     while True:
         try:
+            read_error = None
             if ffi_events is not None:
                 incremental, ffi_offset = load_ffi_captured(ffi_events, prefix, offset=ffi_offset)
             else:
@@ -769,6 +771,7 @@ def wait_for_streaming_report(
             ):
                 raise
             logging.warning("Capture database busy; retrying within validation deadline: %s", error)
+            read_error = error.sqlite_errorname
             incremental = {}
         merge_captured(captured, incremental)
         if completion_marker.exists():
@@ -781,12 +784,19 @@ def wait_for_streaming_report(
             report["validation_mode"] = "streaming_incremental"
             report["retention_safe"] = True
             report["capture_source"] = "ffi_callbacks" if ffi_events is not None else "sqlite"
+            # Keep the accumulated evidence, but a failed poll cannot certify it.
+            if read_error is not None:
+                report["capture_read_error"] = read_error
             if _validation_passed(report, min_completeness):
                 return report
             now = time.monotonic()
             if completion_deadline is None:
                 completion_deadline = now + wait_seconds
             if now >= completion_deadline:
+                if read_error is not None:
+                    logging.error(
+                        "Final capture read failed (%s). Counts may be stale.", read_error
+                    )
                 return report
         time.sleep(
             min(poll_interval, completion_deadline - now)

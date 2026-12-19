@@ -43,6 +43,71 @@ def test_token_accuracy_requires_completed_observations(
     assert report["token_accuracy"] == float(correct)
 
 
+@pytest.mark.parametrize("release", [False, True])
+def test_streaming_requires_a_read_after_a_busy_final_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release: bool
+) -> None:
+    db = tmp_path / "capture.db"
+    ledger = tmp_path / "requests.jsonl"
+    ledger.write_text('{"request_id":"bench-1","http_status":200}\n', encoding="utf-8")
+    marker = tmp_path / "done"
+    output = tmp_path / "report.json"
+    sleeps = 0
+
+    with closing(sqlite3.connect(db)) as writer:
+        writer.executescript("""
+            CREATE TABLE genai_events (
+                id INTEGER PRIMARY KEY, call_id TEXT, status TEXT, total_tokens INTEGER
+            );
+            INSERT INTO genai_events VALUES (1, 'bench-1', 'complete', 20);
+            """)
+
+        def advance(_: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 1:
+                # The cached row already meets every threshold.
+                writer.execute("BEGIN EXCLUSIVE")
+                marker.touch()
+            elif sleeps == 2 and release:
+                writer.rollback()
+            else:
+                pytest.fail("unexpected retry")
+
+        monkeypatch.setattr(validate_results.time, "sleep", advance)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "validate_results.py",
+                "--db",
+                str(db),
+                "--load-results",
+                str(ledger),
+                "--request-log",
+                str(ledger),
+                "--completion-marker",
+                str(marker),
+                "--expected-total-tokens",
+                "20",
+                "--wait-seconds",
+                "2" if release else "0",
+                "--output",
+                str(output),
+            ],
+        )
+        result = validate_results.main()
+
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["complete"] == report["token_correct"] == 1
+    assert sleeps == (2 if release else 1)
+    assert result == (0 if release else 1)
+    if release:
+        assert "capture_read_error" not in report
+    else:
+        assert report["capture_read_error"] == "SQLITE_BUSY"
+
+
 def test_streaming_pending_count_cannot_validate_incorrect_completion(
     tmp_path: Path,
 ) -> None:
