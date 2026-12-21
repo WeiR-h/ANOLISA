@@ -556,9 +556,7 @@ impl BM25Store {
     /// OR fallback). `_` and `%` surviving `sanitize_fts_query` are
     /// backslash-escaped so they match literally. Scoring is a coarse
     /// term-frequency sum plus time decay — no BM25 is available off the
-    /// MATCH path, but recall (not ranking) is the goal. `category` is applied
-    /// here too, so the LIKE fallback filters before its `LIMIT` exactly like
-    /// the MATCH path does.
+    /// MATCH path. Filter by category before scoring on both paths.
     fn search_like(
         &self,
         tokens: &[&str],
@@ -568,14 +566,14 @@ impl BM25Store {
         scope: &AgentScope,
         category: Option<&str>,
     ) -> Result<Vec<SearchHit>> {
-        if tokens.is_empty() {
+        if tokens.is_empty() || top_k == 0 {
             return Ok(Vec::new());
         }
         let (agent_filter, agent_param) = agent_scope_sql_like(scope);
         let (category_filter, category_param) = category_filter_sql(category, "?");
 
-        let run_query =
-            |joiner: &str, pool: usize, rank_matches: bool| -> Result<Vec<(String, String, i64)>> {
+        let run_like_query =
+            |joiner: &str, ranked_pool_limit: Option<usize>| -> Result<Vec<SearchHit>> {
                 let like_clause = tokens
                     .iter()
                     .map(|_| "files_fts.body LIKE ? ESCAPE '\\'")
@@ -590,17 +588,16 @@ impl BM25Store {
                 // strongest rows; exact frequency scoring still happens in
                 // Rust below. The AND path skips this: every row already
                 // matches all tokens, so the count is a constant.
-                let order_clause = if rank_matches {
+                let order_clause = if ranked_pool_limit.is_some() {
                     let match_sum = tokens
                         .iter()
                         .map(|_| "(files_fts.body LIKE ? ESCAPE '\\')")
                         .collect::<Vec<_>>()
                         .join(" + ");
-                    format!("ORDER BY ({match_sum}) DESC")
+                    format!("ORDER BY ({match_sum}) DESC LIMIT ?")
                 } else {
-                    // No SQL ORDER BY on the AND path: the LIKE path has no
-                    // rank, and ordering by mtime would discard high-frequency
-                    // old documents before Rust scoring.
+                    // Only Rust knows the frequency and decay score. An
+                    // unordered LIMIT here can discard the strongest hit.
                     String::new()
                 };
 
@@ -614,7 +611,6 @@ impl BM25Store {
                 WHERE ({like_clause}) {cold_filter} {superseded_filter} {agent_filter}
                       {category_filter}
                 {order_clause}
-                LIMIT ?
                 "#
                 );
 
@@ -631,25 +627,20 @@ impl BM25Store {
                 }
                 // ORDER BY comes after WHERE in the SQL text, so its pattern
                 // params bind after the WHERE + agent + category params.
-                if rank_matches {
+                if let Some(pool) = ranked_pool_limit {
                     for s in &like_patterns {
                         bind.push(rusqlite::types::Value::Text(s.clone()));
                     }
+                    let limit = i64::try_from(pool).unwrap_or(i64::MAX);
+                    bind.push(rusqlite::types::Value::Integer(limit));
                 }
-                bind.push(rusqlite::types::Value::Integer(pool.max(1) as i64));
 
                 let mut stmt = self.conn.prepare(&sql)?;
-                let rows = stmt.query_map(rusqlite::params_from_iter(bind.iter()), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                })?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                let rows = stmt.query(rusqlite::params_from_iter(bind.iter()))?;
+                self.rank_like_rows(rows, tokens, top_k)
             };
 
-        let rows = run_query(" AND ", top_k * 4, false)?;
+        let hits = run_like_query(" AND ", None)?;
         // OR fallback mirroring the BM25 MATCH path: AND semantics return
         // zero rows when any single token is absent from the corpus, which
         // is routine for auto-recall keyword queries carrying filler tokens
@@ -658,14 +649,49 @@ impl BM25Store {
         // frequency scoring below decides the final order. Pool widened to
         // at least 50 rows (the `detect_conflicts_like` precedent) so the
         // Rust scorer sees a broad candidate set.
-        let rows = if rows.is_empty() && tokens.len() > 1 {
-            run_query(" OR ", (top_k * 4).max(50), true)?
+        if hits.is_empty() && tokens.len() > 1 {
+            run_like_query(" OR ", Some(top_k.saturating_mul(4).max(50)))
         } else {
-            rows
-        };
+            Ok(hits)
+        }
+    }
 
-        let mut out: Vec<SearchHit> = Vec::new();
-        for (path, body, mtime_ms) in rows {
+    fn rank_like_rows(
+        &self,
+        mut rows: rusqlite::Rows<'_>,
+        tokens: &[&str],
+        top_k: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let lower_tokens: Vec<_> = tokens.iter().map(|t| t.to_lowercase()).collect();
+        let keep_best = |hits: &mut Vec<SearchHit>| {
+            hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+            hits.truncate(top_k);
+        };
+        let mut out = Vec::new();
+        let mut cutoff = None;
+        // A long scan must not penalize later rows for the time spent
+        // scoring earlier ones.
+        let now_ms = Utc::now().timestamp_millis();
+        while let Some(row) = rows.next()? {
+            let path = row.get::<_, String>(0)?;
+            let body = row.get::<_, String>(1)?;
+            let mtime_ms = row.get::<_, i64>(2)?;
+            // Case-insensitive frequency: SQLite LIKE is ASCII
+            // case-insensitive by default, so a case-sensitive `matches()`
+            // would under-count (to zero) for mixed-case ASCII matches,
+            // collapsing the score to pure time decay. CJK is unaffected
+            // (LIKE is case-sensitive for non-ASCII).
+            let body_lower = body.to_lowercase();
+            let freq: f64 = lower_tokens
+                .iter()
+                .map(|t| body_lower.matches(t.as_str()).count() as f64)
+                .sum();
+            let decay = time_decay_at(mtime_ms, self.time_decay_lambda, now_ms);
+            let score = freq + self.time_decay_alpha * decay;
+            if cutoff.is_some_and(|min| !score.total_cmp(&min).is_gt()) {
+                continue;
+            }
+
             // Anchor the snippet on the shortest query token that actually
             // occurs in this body. OR-fallback rows may lack the globally
             // shortest token, which would degrade the snippet to the first
@@ -681,26 +707,21 @@ impl BM25Store {
             let snippet = make_snippet(&body, needle, 24);
             let suspicious =
                 crate::safety::looks_like_prompt_injection(&strip_snippet_markers(&snippet));
-            // Case-insensitive frequency: SQLite LIKE is ASCII
-            // case-insensitive by default, so a case-sensitive `matches()`
-            // would under-count (to zero) for mixed-case ASCII matches,
-            // collapsing the score to pure time decay. CJK is unaffected
-            // (LIKE is case-sensitive for non-ASCII).
-            let body_lower = body.to_lowercase();
-            let freq: f64 = tokens
-                .iter()
-                .map(|t| body_lower.matches(&t.to_lowercase()).count() as f64)
-                .sum();
-            let decay = time_decay(mtime_ms, self.time_decay_lambda);
             out.push(SearchHit {
                 path,
                 snippet,
-                score: freq + self.time_decay_alpha * decay,
+                score,
                 suspicious,
             });
+            // Keep at most 2 * top_k hits and discard each body as we go.
+            // Stable sorting keeps earlier rows on ties, so later ties at
+            // the cutoff can skip snippet construction.
+            if out.len() == top_k.saturating_mul(2) {
+                keep_best(&mut out);
+                cutoff = out.last().map(|hit| hit.score);
+            }
         }
-        out.sort_by(|a, b| b.score.total_cmp(&a.score));
-        out.truncate(top_k);
+        keep_best(&mut out);
         Ok(out)
     }
 
@@ -1485,7 +1506,11 @@ pub(crate) fn time_decay(mtime_ms: i64, lambda: f64) -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let age_days = ((now_ms - mtime_ms).max(0) as f64) / 86_400_000.0;
+    time_decay_at(mtime_ms, lambda, now_ms)
+}
+
+fn time_decay_at(mtime_ms: i64, lambda: f64, now_ms: i64) -> f64 {
+    let age_days = now_ms.saturating_sub(mtime_ms).max(0) as f64 / 86_400_000.0;
     (-lambda * age_days).exp()
 }
 
@@ -2020,8 +2045,7 @@ mod tests {
         );
     }
 
-    /// The short-CJK LIKE fallback must filter by category before its own
-    /// `LIMIT`, and must combine with the agent-scope filter.
+    /// Filter by category and agent scope before ranking short CJK matches.
     #[test]
     fn search_like_category_filters_before_limit() {
         let mut s = BM25Store::open_in_memory().unwrap();
@@ -2910,6 +2934,44 @@ mod tests {
             vec!["both.md"],
             "LIKE path AND-joins short + long tokens"
         );
+    }
+
+    #[test]
+    fn search_like_ranks_all_and_matches_before_truncation() {
+        let mut s = BM25Store::open_in_memory().unwrap();
+        s.upsert("early.md", 0, 0, "花名 花名 team", None).unwrap();
+        // More than 4 * top_k weak matches separate the two best hits.
+        for i in 0..12 {
+            s.upsert(&format!("weak-{i}.md"), 0, 0, "花名 team", None)
+                .unwrap();
+        }
+        s.upsert("late.md", 0, 0, "花名 花名 花名 team", None)
+            .unwrap();
+
+        for query in ["花名", "花名 team"] {
+            let hits = s.search(query, 2, true).unwrap();
+            let paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+            assert_eq!(paths, ["late.md", "early.md"], "{query}");
+            assert!(s.search(query, 0, true).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn search_like_uses_one_timestamp_for_all_scores() {
+        let mut s = BM25Store::open_in_memory().unwrap();
+        let mtime = Utc::now().timestamp_millis() - 86_400_000;
+        for i in 0..64 {
+            s.upsert(&format!("same-{i}.md"), mtime, 0, "花名", None)
+                .unwrap();
+        }
+        s.upsert("newer.md", mtime + 1, 0, "花名", None).unwrap();
+
+        let hits = s.search("花名", 65, true).unwrap();
+        assert_eq!(hits.len(), 65);
+        assert_eq!(hits[0].path, "newer.md");
+        assert!(hits[0].score > hits[1].score);
+        assert!(hits[1..].iter().all(|hit| hit.score == hits[1].score));
+        assert_eq!(s.search("花名", 1, true).unwrap()[0].path, "newer.md");
     }
 
     #[test]
