@@ -312,6 +312,39 @@ fn markdown_stream_renders_stable_blocks_before_finish() {
 }
 
 #[test]
+fn markdown_stream_keeps_blank_lines_and_sentences_inside_code() {
+    for code in ["first\n\nnext", "第一条完整说明。\nnext"] {
+        let message = format!("```text\n{code}\n```\nafter");
+        let renderer = RatatuiInlineRenderer::with_width(60);
+        for (at, _) in message.char_indices() {
+            let mut stream = renderer.stream_markdown_agent();
+            let mut output = Vec::new();
+            stream.write_delta(&mut output, &message[..at]).unwrap();
+            stream.write_delta(&mut output, &message[at..]).unwrap();
+            stream.finish(&mut output, None).unwrap();
+            let text = String::from_utf8(output).unwrap();
+            assert_eq!(text.matches("┌ code").count(), 1, "split {at}: {text}");
+            assert!(text.contains("│ │ next"), "split {at}: {text}");
+            assert!(text.contains("│ after"), "split {at}: {text}");
+        }
+    }
+}
+
+#[test]
+fn markdown_stream_flushes_list_after_multiline_fence() {
+    let renderer = RatatuiInlineRenderer::with_width(60);
+    let mut stream = renderer.stream_markdown_agent();
+    let mut output = Vec::new();
+    stream
+        .write_delta(&mut output, "```sh\nfirst\n\nnext\n```\n- done\npending")
+        .unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(text.contains("│ │ next"), "{text}");
+    assert!(text.contains("│ • done"), "{text}");
+    assert!(!text.contains("pending"), "{text}");
+}
+
+#[test]
 fn markdown_stream_flushes_complete_list_lines_before_finish() {
     let renderer = RatatuiInlineRenderer::with_width(80);
     let mut stream = renderer.stream_markdown_agent();

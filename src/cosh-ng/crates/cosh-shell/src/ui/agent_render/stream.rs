@@ -564,23 +564,20 @@ fn stable_markdown_split(text: &str) -> Option<usize> {
         return None;
     }
 
-    if markdown_fence_is_open(text) {
-        return None;
-    }
-
-    if let Some(idx) = text.rfind("\n\n") {
-        return Some(idx + 2);
+    // Each fragment is rendered independently. A later closing fence
+    // cannot make a split inside the code block safe.
+    let outside_fence = |&end: &usize| !markdown_fence_is_open(&text[..end]);
+    if let Some(end) = text.rfind("\n\n").map(|idx| idx + 2).filter(outside_fence) {
+        return Some(end);
     }
 
     if table_block_is_open(text) {
         return None;
     }
 
-    if let Some(idx) = stable_complete_markdown_line_split(text) {
-        return Some(idx);
-    }
-
-    sentence_boundary(text)
+    stable_complete_markdown_line_split(text)
+        .or_else(|| sentence_boundary(text))
+        .filter(outside_fence)
 }
 
 fn stable_complete_markdown_line_split(text: &str) -> Option<usize> {
