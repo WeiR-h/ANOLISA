@@ -385,6 +385,10 @@ procfs 和容纳完整新内容的空闲空间。暂存在 `.anolisa/` 下的临
 | `memory_session_context` | — | `limit` | 会话启动上下文注入 |
 | `mem_dream` | — | — | 用户画像合成 JSON |
 
+调用 `memory_task_list` 时省略 `status`，可同时查看 `in-progress` 和 `blocked` 任务。
+要按单个状态筛选，请使用表中的准确拼写。和 `memory_task_save` 一样，传入
+`in_progress` 等未知值会返回参数错误。状态合法但没有匹配任务时，返回 `[]`。
+
 在外部编辑器中修改 `tasks/<id>.md` 时，请让文件头两端的 `---` 各占一行。
 任务工具和 `mem_export` 都能识别使用 LF 或 CRLF 换行的任务文件头，
 文件开头可以带 UTF-8 BOM。读取任务时，正文保留原有换行符。

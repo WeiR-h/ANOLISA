@@ -47,6 +47,18 @@ impl std::fmt::Display for TaskStatus {
     }
 }
 
+fn parse_status_arg(s: &str) -> Result<TaskStatus> {
+    match s {
+        "in-progress" => Ok(TaskStatus::InProgress),
+        "blocked" => Ok(TaskStatus::Blocked),
+        "done" => Ok(TaskStatus::Done),
+        "cancelled" => Ok(TaskStatus::Cancelled),
+        _ => Err(MemoryError::InvalidArgument(format!(
+            "unknown status '{s}'; expected in-progress, blocked, done, or cancelled"
+        ))),
+    }
+}
+
 /// A persisted task with cross-session context.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
@@ -474,17 +486,7 @@ pub fn memory_task_save(
         task.title = title.to_string();
     }
     if let Some(s) = status {
-        task.status = match s {
-            "in-progress" => TaskStatus::InProgress,
-            "blocked" => TaskStatus::Blocked,
-            "done" => TaskStatus::Done,
-            "cancelled" => TaskStatus::Cancelled,
-            _ => {
-                return Err(MemoryError::InvalidArgument(format!(
-                    "unknown status '{s}'; expected in-progress, blocked, done, or cancelled"
-                )));
-            }
-        };
+        task.status = parse_status_arg(s)?;
     }
     if let Some(p) = progress {
         task.progress = p.min(100);
@@ -593,13 +595,14 @@ pub fn memory_task_resume(svc: &MemoryService, id: &str) -> Result<String> {
 
 /// List tasks, optionally filtered by status.
 pub fn memory_task_list(svc: &MemoryService, status_filter: Option<&str>) -> Result<String> {
+    let status = status_filter.map(parse_status_arg).transpose()?;
     let tasks = load_all_tasks(svc)?;
 
     let filtered: Vec<TaskSummary> = tasks
         .iter()
         .filter(|t| {
-            if let Some(filter) = status_filter {
-                t.status.to_string() == filter
+            if let Some(filter) = status {
+                t.status == filter
             } else {
                 // Default: show active tasks (in-progress + blocked).
                 matches!(t.status, TaskStatus::InProgress | TaskStatus::Blocked)
@@ -810,6 +813,64 @@ mod tests {
         }
         assert!(parse_task("---\r\ntitle: Plan\r\n---extra\r\n").is_err());
         assert!(parse_task("---\r\ntitle: Plan\r\n").is_err());
+    }
+
+    #[test]
+    fn list_tasks_rejects_unknown_status_even_without_tasks() {
+        let (_tmp, svc) = setup();
+        for status in [
+            "in_progress",
+            "inprogress",
+            "Blocked",
+            " done ",
+            "",
+            "active",
+        ] {
+            let err = memory_task_list(&svc, Some(status)).unwrap_err();
+            let expected = format!(
+                "unknown status '{status}'; expected in-progress, blocked, done, or cancelled"
+            );
+            assert!(matches!(err, MemoryError::InvalidArgument(msg) if msg == expected));
+        }
+    }
+
+    #[test]
+    fn list_tasks_checks_explicit_filters_and_defaults_to_active() {
+        let (_tmp, svc) = setup();
+        let statuses = ["in-progress", "blocked", "done", "cancelled"];
+        for status in statuses {
+            memory_task_save(
+                &svc,
+                status,
+                Some(status),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        }
+
+        let list = |filter| {
+            let json = memory_task_list(&svc, filter).unwrap();
+            serde_json::from_str::<Vec<serde_json::Value>>(&json).unwrap()
+        };
+        for status in statuses {
+            let tasks = list(Some(status));
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0]["status"], status);
+        }
+        let active = list(None);
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|t| t["status"] == "in-progress"));
+        assert!(active.iter().any(|t| t["status"] == "blocked"));
+        assert!(matches!(
+            memory_task_list(&svc, Some("in_progress")),
+            Err(MemoryError::InvalidArgument(_))
+        ));
     }
 
     #[test]

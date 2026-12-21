@@ -427,6 +427,11 @@ you need the restored tree to remain unchanged.
 | `memory_session_context` | — | `limit` | session-start context injection |
 | `mem_dream` | — | — | user profile synthesis JSON |
 
+Omit `status` from `memory_task_list` to see both `in-progress` and `blocked`
+tasks. Use the exact spelling in the table to filter by one status. An
+unknown value such as `in_progress` returns an argument error, just as it
+does for `memory_task_save`. A valid filter with no matches returns `[]`.
+
 If you edit `tasks/<id>.md` outside Agent Memory, keep each `---` frontmatter
 fence on its own line. The task tools and `mem_export` recognize task headers
 with LF or CRLF line endings, with or without a UTF-8 BOM. Both preserve line
