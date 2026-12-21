@@ -62,6 +62,8 @@ jq . ~/.tokenless/config.json
 
 `rtk_rollout` 与 `exclude_commands`同样支持通过环境变量 `TOKENLESS_RTK_ROLLOUT`（局部或完整 JSON 对象）与 `TOKENLESS_EXCLUDE_COMMANDS`（JSON 字符串数组，`[]` 可清空文件配置）覆盖。Python 生命周期 `TokenlessConfig` 会继承相同的文件与环境变量默认值，并将显式传入的 `rtk_rollout` / `exclude_commands` 同步作用于 `pre_tool` 与进程内 `post_tool`；直接构造 Rust `RuntimeConfig` 与原生 `TokenlessRuntime` 仍采用显式配置并接受用于 `post_tool` 的 `exclude_commands`（`rtk_rollout` 仅在执行 `PreTool` 的 CLI 与 `TokenlessSdk` 生效）。
 
+处理 `pre_tool` 请求时，如果命令在排除列表中、路由选择原生命令，或宿主既不能替换参数也不能建议命令，即使数据目录无效，`tokenless compress` 仍会返回 `passthrough` 并保留原始参数。如果路由需要 RTK，CLI 仍会报告路径错误并以退出码 1 结束。
+
 Tokenless 写入配置文件时会把权限限制为 `0600`。手动创建文件后也应确认：
 
 ```bash

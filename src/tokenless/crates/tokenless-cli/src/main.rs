@@ -855,12 +855,9 @@ fn run_command(command: Commands) -> Result<(), (String, i32)> {
                 _ => None,
             };
             let rtk_data_dir = match &request.request {
-                Request::PreTool(_) => Some(
-                    database_paths
-                        .data_dir()
-                        .map_err(|error| (error.to_owned(), 1))?
-                        .to_path_buf(),
-                ),
+                // The runtime decides whether PreTool needs RTK. Native commands
+                // and excluded requests can pass through without a receipt store.
+                Request::PreTool(_) => database_paths.data_dir().ok().map(Path::to_path_buf),
                 Request::PostTool(value)
                     if value.output_optimization == tokenless_protocol::OutputOptimization::Rtk =>
                 {
@@ -905,7 +902,15 @@ fn run_command(command: Commands) -> Result<(), (String, i32)> {
                 recorder.as_ref(),
             );
             drop(deadline);
-            let outcome = outcome.map_err(|error| (error.to_string(), 1))?;
+            let outcome = outcome.map_err(|error| {
+                // Keep the cached path diagnostic when the route requires RTK.
+                if let tokenless_runtime::RuntimeError::RtkDataDirectoryUnavailable = error
+                    && let Err(reason) = database_paths.data_dir()
+                {
+                    return (reason.to_owned(), 1);
+                }
+                (error.to_string(), 1)
+            })?;
             if let Response::PostTool(response) = &outcome.response.response
                 && response.disposition == Disposition::NoSavings
             {

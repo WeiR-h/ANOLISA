@@ -260,6 +260,62 @@ fn invalid_explicit_data_dir_does_not_fall_back_to_home() {
 }
 
 #[test]
+fn pre_tool_requires_the_data_dir_only_for_rtk() {
+    let run = |replace, rollout: &str, exclusions: &str| {
+        let request = serde_json::json!({
+            "protocol_version": 2,
+            "operation": "pre_tool",
+            "attribution": {"agent_id": "integration-agent"},
+            "input": {
+                "tool_name": "Bash",
+                "arguments": {"command": "git status", "timeout": 30},
+                "command_field": "command",
+                "capabilities": {"replace_arguments": replace, "block_and_suggest": false}
+            }
+        });
+        spawn_with_stdin(
+            tokenless_bin()
+                .env("TOKENLESS_DATA_DIR", "relative/data")
+                .env("TOKENLESS_STATS_ENABLED", "0")
+                .env("TOKENLESS_SLS_ENABLED", "0")
+                .env("TOKENLESS_COMPRESSION_ENABLED", "1")
+                .env("TOKENLESS_RTK_ROLLOUT", rollout)
+                .env("TOKENLESS_EXCLUDE_COMMANDS", exclusions),
+            &["compress"],
+            &request.to_string(),
+        )
+    };
+
+    let rtk = r#"{"vcs":"pretool_rtk"}"#;
+    for output in [
+        run(true, r#"{"vcs":"posttool_native"}"#, "[]"),
+        run(true, rtk, r#"["git status"]"#),
+        run(false, rtk, "[]"),
+    ] {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let result = &envelope["result"];
+        assert_eq!(result["action"], "passthrough");
+        assert_eq!(result["output_optimization"], "none");
+        assert_eq!(
+            result["arguments"],
+            serde_json::json!({"command":"git status", "timeout":30})
+        );
+    }
+
+    let output = run(true, rtk, "[]");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("path 'relative/data' is not absolute")
+    );
+}
+
+#[test]
 fn invalid_explicit_data_dir_does_not_block_stats_status() {
     let output = tokenless_bin()
         .env("TOKENLESS_DATA_DIR", "relative/data")

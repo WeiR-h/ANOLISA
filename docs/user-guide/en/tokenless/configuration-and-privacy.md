@@ -62,6 +62,8 @@ jq . ~/.tokenless/config.json
 
 `rtk_rollout` and `exclude_commands` can also be overridden via `TOKENLESS_RTK_ROLLOUT` (partial or full JSON object) and `TOKENLESS_EXCLUDE_COMMANDS` (JSON array of strings, including `[]` to clear file exclusions). Python `TokenlessConfig` inherits the same file and environment defaults (`rtk_rollout`, `exclude_commands`) and forwards explicit arguments to `pre_tool` and in-process `post_tool`; direct Rust `RuntimeConfig` and native `TokenlessRuntime` constructors remain explicit and accept `exclude_commands` for in-process `post_tool` (`rtk_rollout` only applies where `PreTool` runs).
 
+For a `pre_tool` request, `tokenless compress` can return `passthrough` with the original arguments even if the data directory is invalid. This applies when the command is excluded, the route keeps it native, or the host cannot replace arguments or suggest a command. If the route requires RTK, the CLI still reports the invalid path and exits with code 1.
+
 When Tokenless writes the configuration, it restricts the mode to `0600`. Confirm the mode after creating it manually:
 
 ```bash
