@@ -56,6 +56,8 @@ struct FactAnchors {
 /// as dropping diagnostic text. When `original` parses as a JSON object or array,
 /// anchors are extracted from decoded string leaves in both `original` and `candidate`
 /// (parsing `candidate` as JSON or TOON), falling back to raw lines if unparsed.
+/// On both sides, ignore one BOM after leading whitespace on each line of raw
+/// or decoded text. A second BOM or a mark within the line remains content.
 pub(crate) fn verify(original: &str, candidate: &str) -> Result<(), FactViolation> {
     let clean_orig = clean_terminal(original);
     let clean_cand = clean_terminal(candidate);
@@ -161,12 +163,12 @@ fn extract(text: &str) -> FactAnchors {
 }
 
 fn extract_into(text: &str, anchors: &mut FactAnchors) {
-    // A log or a decoded field may start with a BOM. Preserve all later marks.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut active_search_file: Option<&str> = None;
 
     for raw_line in text.lines() {
-        let trimmed = raw_line.trim();
+        // Each segment of a joined log can start with its own BOM.
+        let line = raw_line.trim();
+        let trimmed = line.strip_prefix('\u{feff}').map_or(line, str::trim_start);
         if let Some(rest) = trimmed.strip_prefix("File=\"")
             && let Some(path) = rest.strip_suffix('"')
         {
@@ -553,10 +555,10 @@ mod tests {
                 FactViolation::DiagnosticLocation,
             ),
         ] {
-            let marked = format!("\u{feff}{line}");
-            for original in [line, &marked] {
+            for prefix in ["", "\u{feff}", "\n\u{feff}", "build log\r\n \t\u{feff}  "] {
+                let original = format!("{prefix}{line}");
                 assert_eq!(
-                    verify(original, "test result: ok"),
+                    verify(&original, "test result: ok"),
                     Err(violation),
                     "{original:?}"
                 );
@@ -565,20 +567,26 @@ mod tests {
     }
 
     #[test]
-    fn only_one_initial_bom_is_ignored_on_either_side() {
-        let panic = "thread 'main' panicked at src/main.rs:3:\n";
-        let marked = format!("\u{feff}{panic}");
-        assert_eq!(verify(&marked, panic), Ok(()));
-        assert_eq!(verify(panic, &marked), Ok(()));
+    fn ignore_one_bom_per_line_on_either_side_but_keep_embedded_marks() {
+        let panic = "thread 'main' panicked at demo\n";
+        for prefix in ["", "build log\n", "build log\r\n \t"] {
+            let plain = format!("{prefix}{panic}");
+            let marked = format!("{prefix}\u{feff}{panic}");
+            assert_eq!(verify(&marked, &plain), Ok(()));
+            assert_eq!(verify(&plain, &marked), Ok(()));
 
-        for prefix in ["\u{feff}", "build log\n"] {
-            let original = format!("{prefix}{marked}");
-            let changed = format!("{prefix}{panic}");
+            let double = format!("{prefix}\u{feff}\u{feff}{panic}");
             assert_eq!(
-                verify(&original, &changed),
+                verify(&double, &plain),
                 Err(FactViolation::DiagnosticSignal)
             );
         }
+
+        let embedded = "thread 'main' panicked at de\u{feff}mo\n";
+        assert_eq!(
+            verify(embedded, panic),
+            Err(FactViolation::DiagnosticSignal)
+        );
     }
 
     #[test]

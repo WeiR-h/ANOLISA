@@ -140,6 +140,7 @@ not rewritten by this correction.
   output retains the bypass; a tied token estimate does not authorize fallback. Receipt-state
   failures warn and retain the bypass without failing the PostTool operation.
 - Tool errors pass through unchanged as `tool_error` when `exit_code` is omitted (preserving prior behavior for unmodified hosts). When a caller supplies `exit_code`, hard execution/signal exits (`126`, `127`, `< 0`, `>= 128`) or outputs shorter than `error_min_input_chars` (default `400` chars) enter Level E1 passthrough, while longer failures enter Level E2 compression across `BuildLogCompressor` (`DiagnosticFailure`), Diff, JSON, and lossless Search path sharing (excluding HTML, Browser Snapshot, Tabular, and Mixed domains) and require `FactInvariantGuard` verification before commit (rolling back to `tool_error` if any fact disappears or any anchor category exceeds `256`). Environment-error attribution (`additional_context`) is retired (`None`).
+- When comparing error diagnostics, the guard ignores one leading byte order mark (U+FEFF) per line, even after indentation. This applies to raw logs and decoded JSON strings. Additional or embedded marks remain part of the text.
 - Successful JSON uses `JsonCompressor`; compact JSON or TOON may be selected.
 - Recognized successful build/test/package-install output uses `BuildLogCompressor`.
   `terminal_cleanup` removes SGR colors. The existing `build_log_reduction` label covers
