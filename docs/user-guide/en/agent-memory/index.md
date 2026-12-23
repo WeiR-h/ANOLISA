@@ -535,6 +535,13 @@ Markdown files. Empty, non-Markdown, duplicate, absolute, traversal, reserved an
 symlink paths skip the whole-store clear. Valid entries still import, including
 replacing matching paths, while invalid entries appear in the error list.
 `dry_run=true` performs validation without writing or creating a backup.
+
+Within an archive, a file cannot also be a directory. For example, if
+`a.md` and `a.md/b.md` both appear, the second entry in import order
+(memories first, then tasks) reports a conflict. Either order prevents the
+whole-store clear. The first entry and unrelated valid entries still import.
+A separate directory such as `a.md.bak/` is allowed.
+
 For a valid overwrite, an existing regular Markdown file that will be cleared
 may become a directory, such as `notes/old.md` for `notes/old.md/new.md`.
 The preview accounts for this conversion; symlink ancestors remain invalid.

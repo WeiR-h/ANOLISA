@@ -133,6 +133,63 @@ fn import_dedups_path_spellings_that_resolve_to_one_file() {
 }
 
 #[test]
+fn archive_prefix_conflicts_prevent_the_wipe_in_either_order() {
+    let parent = "notes//a.md/";
+    let child = "notes/a.md/nested/task.md";
+    for (first, second) in [(parent, child), (child, parent)] {
+        let (_tmp, svc) = setup();
+        svc.write("notes/keep.md", "ORIGINAL\n", false).unwrap();
+        let keep = svc.mount.root.join("notes/keep.md");
+        let mut data: serde_json::Value = serde_json::from_str(&archive(&entry(first))).unwrap();
+        data["tasks"] = serde_json::json!([{"path": second, "frontmatter": {}, "content": "task"}]);
+        let json = data.to_string();
+
+        let preview = memory_import(&svc, &json, ImportStrategy::Overwrite, true).unwrap();
+        assert!(!svc.mount.root.join("notes/a.md").exists());
+        let applied = memory_import(&svc, &json, ImportStrategy::Overwrite, false).unwrap();
+        assert_eq!(std::fs::read(&keep).unwrap(), b"ORIGINAL\n");
+        assert_eq!(preview, format!("[DRY RUN] {applied}"));
+        assert!(
+            applied.contains("1 imported, 0 overwritten, 0 skipped, 1 errors"),
+            "{applied}"
+        );
+        assert!(applied.contains(second), "{applied}");
+        assert!(applied.contains("file and a directory"), "{applied}");
+        assert!(!applied.contains("Backup:"), "{applied}");
+        assert!(svc.mount.root.join(first.trim_end_matches('/')).is_file());
+    }
+}
+
+#[test]
+fn archive_prefix_checks_allow_siblings_and_ignore_rejected_parents() {
+    let json = archive(
+        &[
+            entry("notes/a.md/one.md"),
+            entry("notes/a.md.bak/two.md"),
+            entry("notes/a.md"),
+            entry("notes/a.md/three.md"),
+        ]
+        .join(","),
+    );
+    for strategy in [
+        ImportStrategy::Overwrite,
+        ImportStrategy::Merge,
+        ImportStrategy::SkipExisting,
+    ] {
+        let (_tmp, svc) = setup();
+        let preview = memory_import(&svc, &json, strategy, true).unwrap();
+        let applied = memory_import(&svc, &json, strategy, false).unwrap();
+        assert_eq!(preview, format!("[DRY RUN] {applied}"));
+        assert!(
+            applied.contains("3 imported, 0 overwritten, 0 skipped, 1 errors"),
+            "{applied}"
+        );
+        assert!(svc.mount.root.join("notes/a.md/three.md").is_file());
+        assert!(svc.mount.root.join("notes/a.md.bak/two.md").is_file());
+    }
+}
+
+#[test]
 fn import_overwrite_rejects_invalid_archive_before_deleting_anything() {
     // A 100%-invalid archive under the overwrite strategy must be rejected
     // before the store is wiped: the pre-pass returns an error and no
