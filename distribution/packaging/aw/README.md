@@ -101,3 +101,5 @@ Build offline RPMs (`aw`, `aw-provider-sec-core`, `aw-provider-tokenless`, `aw-p
 `aw-provider-ws-ckpt` requires the matching AW RPM and `ws-ckpt-core >= 0.8.0` for guarded checkpoints. Install `ws-ckpt-skills` separately for conversational controls.
 
 `rpm_source.py` reads the admitted AW and Provider workspaces directly from the candidate commit, packages the SDK archives into `Source0` (`aw-<version>.tar.gz`), and vendors Cargo dependencies into `Source1` (`aw-<version>-vendor.tar.gz`) so `rpmbuild` runs offline using `src/aw/packaging/rpm/aw.spec.in`.
+
+If staging fails because of a missing `@VERSION@` or an unexpanded placeholder, correct the spec template and retry. The stager checks the template before replacing release files. When running `rpm_source.py` without `--overwrite`, choose unused paths for both archives and any requested spec or `SHA256SUMS` file. A conflict stops staging before the first file is installed.

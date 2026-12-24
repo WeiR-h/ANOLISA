@@ -101,3 +101,5 @@ make -C distribution aw-integration-backends BACKENDS='sec-core tokenless ws-ckp
 `aw-provider-ws-ckpt` 依赖配套的 AW RPM 和提供受保护快照的 `ws-ckpt-core >= 0.8.0`。如需在对话中控制自动快照，请另装 `ws-ckpt-skills`。
 
 `rpm_source.py` 直接从候选提交读取已准入的 AW 与配套 Provider 工作区，将匹配的 SDK 制品打入 `Source0`（`aw-<version>.tar.gz`），并将 Cargo 依赖离线打包到 `Source1`（`aw-<version>-vendor.tar.gz`），供 `rpmbuild` 按 `src/aw/packaging/rpm/aw.spec.in` 全程断网构建。
+
+如果暂存时提示缺少 `@VERSION@` 或存在未展开的占位符，请修正 spec 模板后重试。脚本会在替换发布文件前检查模板。直接运行 `rpm_source.py` 且不加 `--overwrite` 时，请为两个归档及选定输出的 spec、`SHA256SUMS` 使用未占用的路径。若有冲突，脚本会在写入第一个目标文件前停止。

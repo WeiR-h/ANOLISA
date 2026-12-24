@@ -246,6 +246,46 @@ class RpmSourceStagingTests(RpmSourceFixture):
         missing = required - files
         self.assertFalse(missing, f"missing Source0 files: {sorted(missing)}")
 
+    def test_invalid_spec_preserves_existing_sources(self) -> None:
+        self.sources.mkdir()
+        archive = self.sources / "aw-0.2.4.tar.gz"
+        archive.write_bytes(b"previous release")
+        template = self.root / "rendered.spec"
+        template.write_text(
+            SPEC_TEMPLATE.read_text(encoding="utf-8").replace("@VERSION@", "0.2.4"),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "missing @VERSION@"):
+            rpm_source.stage_rpm_inputs(
+                self.repo,
+                self.sources,
+                spec_template=template,
+                spec_dir=self.specs,
+                overwrite=True,
+                cargo=str(self.cargo_bin),
+                sdk_builder=self._fake_sdk_builder(),
+            )
+        self.assertEqual(archive.read_bytes(), b"previous release")
+        self.assertEqual(list(self.sources.iterdir()), [archive])
+
+    def test_output_conflicts_leave_no_partial_release(self) -> None:
+        for name in ("aw-0.2.4-vendor.tar.gz", "SHA256SUMS", "aw.spec"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp)
+                existing = output / name
+                existing.write_bytes(b"keep")
+                with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
+                    rpm_source.stage_rpm_inputs(
+                        self.repo,
+                        output,
+                        spec_dir=output,
+                        write_checksums=True,
+                        cargo=str(self.cargo_bin),
+                        sdk_builder=self._fake_sdk_builder(),
+                    )
+                self.assertEqual(list(output.iterdir()), [existing])
+                self.assertEqual(existing.read_bytes(), b"keep")
+
     def test_tagged_release_records_tag_and_is_bit_reproducible(self) -> None:
         head = self._git("rev-parse", "HEAD")
         self._git("tag", "-a", "aw/v0.2.4", "-m", "AW 0.2.4")

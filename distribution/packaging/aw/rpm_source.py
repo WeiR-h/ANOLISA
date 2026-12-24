@@ -366,7 +366,9 @@ def render_spec_template(template_path: Path, output_path: Path, version: str) -
     )
 
 
-def _atomic_install(source: Path, destination: Path, overwrite: bool) -> Path:
+def _atomic_install(
+    source: Path, destination: Path, overwrite: bool, *, mode: int = 0o644
+) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not overwrite and destination.exists():
         raise ValueError(f"refusing to overwrite existing artifact: {destination}")
@@ -381,7 +383,7 @@ def _atomic_install(source: Path, destination: Path, overwrite: bool) -> Path:
         except BaseException:
             tmp_path.unlink(missing_ok=True)
             raise
-    tmp_path.chmod(0o644)
+    tmp_path.chmod(mode)
     os.replace(tmp_path, destination)
     return destination
 
@@ -514,8 +516,27 @@ def stage_rpm_inputs(
         stage_pkg = stage / archive_prefix
         raw_pkg.rename(stage_pkg)
 
+        staged_spec = stage / "rendered.spec"
         if spec_text is not None:
             validate_spec_components(spec_text, resolved_pkg_name, selected_components, stage_pkg)
+            render_spec_text(spec_text, spec_label, staged_spec, resolved_version)
+
+        source_tar = stage / f"{archive_prefix}.tar.gz"
+        vendor_tar = stage / f"{archive_prefix}-vendor.tar.gz"
+        target_spec = (
+            spec_output.resolve()
+            if spec_output is not None
+            else (spec_dir.resolve() / f"{resolved_pkg_name}.spec" if spec_dir is not None else None)
+        )
+        if not overwrite:
+            for target in (
+                sources_dir / source_tar.name,
+                sources_dir / vendor_tar.name,
+                sources_dir / "SHA256SUMS" if write_checksums else None,
+                target_spec,
+            ):
+                if target is not None and target.exists():
+                    raise ValueError(f"refusing to overwrite existing artifact: {target}")
 
         toolchain = read_toolchain(stage_pkg, selected_components)
 
@@ -588,8 +609,6 @@ def stage_rpm_inputs(
         )
         vendor_dir.rename(vendor_overlay / "vendor")
 
-        source_tar = stage / f"{archive_prefix}.tar.gz"
-        vendor_tar = stage / f"{archive_prefix}-vendor.tar.gz"
         write_reproducible_tar_gz([(stage_pkg, archive_prefix)], source_tar, epoch, active_cancel)
         write_reproducible_tar_gz(
             [(vendor_overlay / ".cargo", ".cargo"), (vendor_overlay / "vendor", "vendor")],
@@ -608,16 +627,8 @@ def stage_rpm_inputs(
             )
             _atomic_install(sums_stage, sources_dir / "SHA256SUMS", overwrite)
 
-        target_spec = (
-            spec_output.resolve()
-            if spec_output is not None
-            else (spec_dir.resolve() / f"{resolved_pkg_name}.spec" if spec_dir is not None else None)
-        )
-        rendered_spec = (
-            render_spec_text(spec_text, spec_label, target_spec, resolved_version)
-            if spec_text is not None and target_spec is not None
-            else None
-        )
+        if target_spec is not None:
+            _atomic_install(staged_spec, target_spec, overwrite, mode=0o600)
         return {
             "package_name": resolved_pkg_name,
             "version": resolved_version,
@@ -629,7 +640,7 @@ def stage_rpm_inputs(
             "source_sha256": source_sha,
             "vendor_archive": str(installed_vendor),
             "vendor_sha256": vendor_sha,
-            "spec_file": str(rendered_spec) if rendered_spec is not None else None,
+            "spec_file": str(target_spec) if target_spec is not None else None,
         }
 
 
