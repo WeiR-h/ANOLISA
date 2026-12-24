@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -47,6 +48,8 @@ from .agent import DialogueProgress, last_agent_error, run_agent, run_agent_with
 from .batch_resume import (
     atomic_write_json,
     load_resume_state,
+    pass_at_k,
+    score_batch,
     validate_resume_args,
     write_batch_checkpoint,
 )
@@ -180,13 +183,6 @@ def _validate_chunk_worker_ids(
                 f"{seen_worker_ids[worker_id]} and {task_yaml}"
             )
         seen_worker_ids[worker_id] = task_yaml
-
-
-def pass_at_k(n: int, c: int, k: int) -> float:
-    """Unbiased pass@k estimator."""
-    if n - c < k:
-        return 1.0
-    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
 
 
 def _reserve_trace_dir(directory: str, lifetime: ExitStack) -> None:
@@ -1141,95 +1137,51 @@ def _run_batch(
         except RuntimeError as e:
             log(f"[WARN] Final gateway restart skipped: {e}")
 
-    # Aggregate results per task.
-    task_results = {}
-    for entry in batch_results:
-        tid = entry["task_id"]
-        if tid not in task_results:
-            task_results[tid] = {"task_id": tid, "trials": []}
-        task_results[tid]["trials"].append(entry["trial"])
-
-    total_wall_time = 0.0
-    tasks_with_pass = 0
-    n_pass_hat_1 = 0
-    n_errored = 0
-    score_sum = 0.0
-    finished_tasks = 0
-
-    for tid, tr in task_results.items():
-        # Reports label rounds by list position, so grader completion order
-        # must not be treated as trial identity.
-        tr["trials"].sort(key=lambda trial: trial["trial"])
-        trials_list = tr["trials"]
-        n = len(trials_list)
-        errors = [t for t in trials_list if t.get("error")]
-        valid = [t for t in trials_list if not t.get("error")]
-        c = sum(1 for t in valid if t.get("passed"))
-
-        for t in trials_list:
-            total_wall_time += t["wall_time_s"]
-
-        if errors:
-            n_errored += 1
-
-        avg_score = sum(t["task_score"] for t in valid) / len(valid) if valid else 0.0
-        if valid:
-            score_sum += avg_score
-            finished_tasks += 1
-
-        if c > 0:
-            tasks_with_pass += 1
-        if c == n and n > 0:
-            n_pass_hat_1 += 1
-
-        tr["avg_score"] = round(avg_score, 4)
-        tr["pass_at_1"] = pass_at_k(n, c, 1)
-        tr["pass_hat_k"] = (c / n) ** n if n > 0 else 0.0
-        tr["avg_passed"] = tr["avg_score"] >= 0.75
-        tr["error"] = errors[0].get("error", "all trials errored") if (errors and not valid) else None
-        tr["n"] = n
-        tr["c"] = c
-
-    avg_score_final = score_sum / finished_tasks if finished_tasks > 0 else 0.0
-
-    # Average per-task single-draw estimates, giving each task equal weight.
-    mean_pass_at_1 = (
-        sum(task["pass_at_1"] for task in task_results.values()) / len(task_results)
-        if task_results
-        else None
+    _finish_batch(
+        batch_results, task_meta=task_meta, trace_dir=trace_dir, trials=trials,
+        chunk_size=chunk_size, n_chunks=n_chunks, parallel=parallel,
+        save_checkpoint=_save_checkpoint,
     )
 
-    # Publish the final scores and session map through the checkpoint writer.
-    # Reopening those files in place can truncate valid results on failure.
-    final_results = [
-        {
-            "task_id": tr["task_id"],
-            "task_name": task_meta.get(tr["task_id"], {}).get("task_name", ""),
-            "difficulty": task_meta.get(tr["task_id"], {}).get("difficulty", ""),
-            "trials": tr["trials"],
-            "error": tr["error"],
-            "avg_score": tr["avg_score"],
-            "pass_at_1": tr["pass_at_1"],
-            "pass_hat_k": tr["pass_hat_k"],
-            "avg_passed": tr["avg_passed"],
-        }
-        for tr in task_results.values()
-    ]
+
+def _finish_batch(
+    batch_results: list[dict[str, Any]],
+    *,
+    task_meta: dict[str, dict[str, Any]],
+    trace_dir: str,
+    trials: int,
+    chunk_size: int,
+    n_chunks: int,
+    parallel: int,
+    save_checkpoint: Callable[..., str],
+) -> None:
+    """Publish and display scores after all grading workers have stopped."""
+    scores = score_batch(batch_results, task_meta=task_meta, pass_at_k_fn=pass_at_k)
+    results = scores.results
+    total_wall_time = 0.0
+    for task in results:
+        for trial in task["trials"]:
+            total_wall_time += trial["wall_time_s"]
+
+    # Each task gets equal weight, including tasks with only errored trials.
+    mean_pass_at_1 = (
+        sum(task["pass_at_1"] for task in results) / len(results) if results else None
+    )
     summary_file = os.path.join(trace_dir, "batch_summary.json")
     try:
-        _save_checkpoint(final_results=final_results)
+        save_checkpoint(final_results=results)
         atomic_write_json(
             summary_file,
             {
-                "tasks": len(task_results),
+                "tasks": len(results),
                 "trials_per_task": trials,
                 "chunk_size": chunk_size,
                 "n_chunks": n_chunks,
-                f"pass_hat_{trials}": n_pass_hat_1,
-                f"pass_at_{trials}": tasks_with_pass,
+                f"pass_hat_{trials}": scores.all_passed,
+                f"pass_at_{trials}": scores.tasks_with_pass,
                 "mean_pass_at_1": mean_pass_at_1,
-                "errored": n_errored,
-                "avg_score": round(avg_score_final, 4),
+                "errored": scores.errored,
+                "avg_score": round(scores.avg_score, 4),
                 "total_wall_time_s": round(total_wall_time, 2),
             },
         )
@@ -1239,36 +1191,37 @@ def _run_batch(
 
     # ── Print summary ────────────────────────────────────────────────────
     log("=" * 60)
-    log(f"BATCH COMPLETE -- {len(task_results)} tasks, {parallel} workers, {n_chunks} chunks")
+    log(f"BATCH COMPLETE -- {len(results)} tasks, {parallel} workers, {n_chunks} chunks")
     log("=" * 60)
     log("")
-    log(f"  Avg score: {avg_score_final:.3f}")
-    log(f"  pass^{trials}: {n_pass_hat_1}/{len(task_results)}")
+    log(f"  Avg score: {scores.avg_score:.3f}")
+    log(f"  pass^{trials}: {scores.all_passed}/{len(results)}")
     if trials > 1:
         estimate = f"{mean_pass_at_1:.1%}" if mean_pass_at_1 is not None else "N/A"
         log(f"  pass@1: {estimate}")
-    log(f"  pass@{trials}: {tasks_with_pass}/{len(task_results)}")
-    log(f"  Errored: {n_errored}/{len(task_results)}")
+    log(f"  pass@{trials}: {scores.tasks_with_pass}/{len(results)}")
+    log(f"  Errored: {scores.errored}/{len(results)}")
     log(f"  Total time: wall={total_wall_time:.2f}s")
     log("")
     log("\u2500" * 60)
 
-    for tid in sorted(task_results.keys()):
-        tr = task_results[tid]
+    for tr in sorted(results, key=lambda task: task["task_id"]):
+        tid = tr["task_id"]
+        n = len(tr["trials"])
+        c = scores.passes[tid]
         avg = tr["avg_score"]
         status = "PASS" if tr["avg_passed"] else "FAIL"
-        has_error = any(t.get("error") for t in tr["trials"])
-        if has_error and not any(not t.get("error") for t in tr["trials"]):
+        if tr["error"]:
             status = "ERROR"
 
         wt = sum(t["wall_time_s"] for t in tr["trials"])
 
         label = f"  {tid:<40s}  {avg:.2f}  {status}"
-        if tr["n"] > 1:
+        if n > 1:
             trial_scores = "/".join(f"{t['task_score']:.2f}" for t in tr["trials"])
             label += f"  trials=[{trial_scores}]"
-            label += f"  pass^{tr['n']}={'Y' if tr['c'] == tr['n'] else 'N'}"
-            label += f"  pass@{tr['n']}={'Y' if tr['c'] > 0 else 'N'}"
+            label += f"  pass^{n}={'Y' if c == n else 'N'}"
+            label += f"  pass@{n}={'Y' if c > 0 else 'N'}"
         else:
             last = tr["trials"][-1]
             c_s = last["completion"]
