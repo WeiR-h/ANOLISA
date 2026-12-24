@@ -623,6 +623,91 @@ fn content_pair(record: &StatsRecord) -> Option<(&str, &str)> {
     }
 }
 
+// Compare decimal values without rounding the original to f64. Equivalent
+// spellings such as 1.23e2 and 123.0 can still be normalized for display.
+fn decimal_key(token: &str) -> Option<(bool, String, i64)> {
+    let negative = token.starts_with('-');
+    let unsigned = token.trim_start_matches('-');
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((base, power)) => (base, power.parse::<i64>().ok()?),
+        None => (unsigned, 0),
+    };
+    let fraction = mantissa.split_once('.').map_or(0, |(_, tail)| tail.len());
+    let digits = mantissa.replace('.', "");
+    let significant = digits.trim_matches('0');
+    if significant.is_empty() {
+        return Some((negative, String::new(), 0));
+    }
+    let trailing = digits.len() - digits.trim_end_matches('0').len();
+    let scale = exponent
+        .checked_sub(i64::try_from(fraction).ok()?)?
+        .checked_add(i64::try_from(trailing).ok()?)?;
+    Some((negative, significant.to_owned(), scale))
+}
+
+fn number_survives_display(token: &str) -> bool {
+    // Integers outside serde_json's native range are parsed as floats.
+    if !token.contains(['.', 'e', 'E']) {
+        return if token.starts_with('-') {
+            token.parse::<i64>().is_ok()
+        } else {
+            token.parse::<u64>().is_ok()
+        };
+    }
+    let Ok(number) = serde_json::from_str::<serde_json::Number>(token) else {
+        return false;
+    };
+    let rendered = number.to_string();
+    token == rendered || decimal_key(token).is_some_and(|key| Some(key) == decimal_key(&rendered))
+}
+
+/// Normalize only if the decoded tree still represents every member and
+/// numeric value. Validation precedes the scan, so punctuation inside quoted
+/// strings can be skipped without decoding escapes a second time.
+fn parse_json_for_normalization(input: &str) -> serde_json::Result<serde_json::Value> {
+    use serde_json::Value;
+
+    fn members(value: &Value) -> usize {
+        match value {
+            Value::Object(map) => map.len() + map.values().map(members).sum::<usize>(),
+            Value::Array(items) => items.iter().map(members).sum(),
+            _ => 0,
+        }
+    }
+
+    let value = serde_json::from_str(input)?;
+    let mut bytes = input.bytes().enumerate().peekable();
+    let mut quoted = false;
+    let mut count = 0;
+    while let Some((start, byte)) = bytes.next() {
+        match byte {
+            b'\\' => {
+                bytes.next();
+            }
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b':' => count += 1,
+            b'-' | b'0'..=b'9' => {
+                while bytes
+                    .next_if(|(_, b)| matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'))
+                    .is_some()
+                {}
+                let end = bytes.peek().map_or(input.len(), |(offset, _)| *offset);
+                if !number_survives_display(&input[start..end]) {
+                    return Err(serde::de::Error::custom("lossy JSON number"));
+                }
+            }
+            _ => {}
+        }
+    }
+    // Each unquoted colon matched one member, even when keys were escaped
+    // differently. A map contains fewer members if any name was repeated.
+    if count != members(&value) {
+        return Err(serde::de::Error::custom("repeated JSON member name"));
+    }
+    Ok(value)
+}
+
 fn build_content_diff(before: Option<&str>, after: Option<&str>, context: usize) -> ContentDiff {
     let (Some(before), Some(after)) = (before, after) else {
         return omitted_diff(DiffOmittedReason::MissingContent);
@@ -632,8 +717,8 @@ fn build_content_diff(before: Option<&str>, after: Option<&str>, context: usize)
     }
 
     let (before, after, normalization) = match (
-        serde_json::from_str::<serde_json::Value>(before),
-        serde_json::from_str::<serde_json::Value>(after),
+        parse_json_for_normalization(before),
+        parse_json_for_normalization(after),
     ) {
         (Ok(before_json), Ok(after_json)) => (
             serde_json::to_string_pretty(&before_json).unwrap_or_else(|_| before.to_string()),

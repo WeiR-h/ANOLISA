@@ -132,7 +132,9 @@ tokenless stats diff <record-id> -U 5
 tokenless stats diff <record-id> --json
 ```
 
-When both endpoints are valid JSON, `diff` sorts object keys before comparison, so key-order-only changes are hidden in the display; it does not modify stored content. Use `stats show` when you need the verbatim payload or when the diff reports missing or oversized content.
+When both endpoints are valid JSON, `diff` normally formats them before comparison. If either side contains a repeated member name or formatting would change a number’s value, `diff` compares both texts as stored. This keeps changes to large integer IDs and precise decimals visible. In this case, `--json` reports `normalization` as `none`, and formatting changes can appear in the diff.
+
+The comparison leaves stored content unchanged. Use `stats show` when you need the verbatim payload or when the diff reports missing or oversized content.
 
 Analyze end-to-end stages within one session:
 
