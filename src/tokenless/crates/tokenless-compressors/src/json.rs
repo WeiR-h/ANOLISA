@@ -595,6 +595,27 @@ fn has_error_signal(record: &ExactMap<'_>) -> bool {
     })
 }
 
+// Adjacent integers at 2^53 can round to the same f64. Subtract a common
+// integer origin before converting the differences. If any sample is not
+// an integer or a difference overflows, keep the entire original column.
+fn integer_offsets(
+    records: &[ExactValue<'_>],
+    field: &str,
+    samples: &[(usize, f64)],
+) -> Option<Vec<(usize, f64)>> {
+    let integer = |index: usize| {
+        let ExactValue::Number(literal) = records[index].as_object()?.get(field)? else {
+            return None;
+        };
+        literal.parse::<i128>().ok()
+    };
+    let origin = integer(samples.first()?.0)?;
+    samples
+        .iter()
+        .map(|&(index, _)| Some((index, integer(index)?.checked_sub(origin)? as f64)))
+        .collect()
+}
+
 fn select_numeric_outliers(values: &[ExactValue<'_>], selected: &mut BTreeSet<usize>) {
     let mut samples = BTreeMap::<String, Vec<(usize, f64)>>::new();
     for (index, value) in values.iter().enumerate() {
@@ -619,6 +640,17 @@ fn select_numeric_outliers(values: &[ExactValue<'_>], selected: &mut BTreeSet<us
                     selected.insert(index);
                 }
             }
+        }
+    }
+
+    for (field, column) in &mut samples {
+        if column.len() >= NUMERIC_MIN_SAMPLES
+            && column
+                .iter()
+                .any(|(_, value)| value.abs() >= (1_u64 << f64::MANTISSA_DIGITS) as f64)
+            && let Some(offsets) = integer_offsets(values, field, column)
+        {
+            *column = offsets;
         }
     }
 

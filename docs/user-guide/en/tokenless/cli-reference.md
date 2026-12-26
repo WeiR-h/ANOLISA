@@ -381,6 +381,8 @@ Array truncation keeps a head window of `--truncate-arrays-at` items and a tail 
 
 Object record arrays are an exception. Any array of at least 33 JSON objects is reduced against a base budget of 32 records plus a retrieval marker, regardless of the `--truncate-arrays-at` and `--array-tail-preserve` values. The selection keeps the first 4 and last 4 records, records carrying error or anomaly signals, numeric outliers, and a stable sample of the remaining records; critical records can exceed the base budget. The complete original array is written to the Stash as one entry so `tokenless retrieve` can restore it. Record reduction requires the Stash, so with `--no-stash` every record of such an array is kept instead of reduced.
 
+For large integer counters, Tokenless subtracts a shared integer baseline before ranking outliers. This keeps a one-unit spike above `9007199254740992` visible among 119 equal counters. If a numeric column includes decimal or exponent notation, or an integer or difference falls outside the signed 128-bit range, ranking uses the original floating-point estimates. Retained records keep their original number literals.
+
 Override thresholds:
 
 ```bash

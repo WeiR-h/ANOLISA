@@ -856,6 +856,58 @@ fn record_selection_preserves_error_and_structural_anomalies() {
 }
 
 #[test]
+fn large_integer_outliers_keep_their_row_and_recovery() {
+    for (common, rare) in [
+        (1_i128 << 53, (1_i128 << 53) + 1),
+        (i128::from(i64::MIN), i128::from(i64::MIN) + 1),
+        (i128::from(u64::MAX), i128::from(u64::MAX) - 1),
+    ] {
+        let rows = |exception| {
+            (0..120)
+                .map(|i| {
+                    let value = if i == exception { rare } else { common };
+                    format!(r#"{{"id":"R{i:03}","value":{value}}}"#)
+                })
+                .collect::<Vec<_>>()
+        };
+        let flat = format!("[{}]", rows(120).join(","));
+        let ordinary = select_record_indices(items(&parsed(&flat)));
+        assert_eq!(ordinary.len(), RECORD_MAX_ITEMS);
+        let index = (0..120).find(|i| !ordinary.contains(i)).unwrap();
+        let records = rows(index);
+        let input = format!("[{}]", records.join(","));
+        let store = InMemoryStore::new();
+        let outcome = JsonCompressor::default()
+            .compress(&input, &context(Some(&store)))
+            .unwrap();
+
+        assert_eq!(outcome.operations, [JsonOperation::RecordReduction]);
+        assert_eq!(outcome.metrics.records_omitted, 120 - RECORD_MAX_ITEMS);
+        assert!(outcome.output.contains(&records[index]), "{rare}");
+        let hash = extract_hash(&outcome.output).unwrap();
+        assert_eq!(
+            store.retrieve(hash).unwrap().as_deref(),
+            Some(input.as_str())
+        );
+    }
+}
+
+#[test]
+fn large_integer_outliers_do_not_depend_on_position() {
+    let mut data = (0..120)
+        .map(|i| serde_json::json!({"id": i, "v": 1_u64 << 53}))
+        .collect::<Vec<_>>();
+    for index in 0..data.len() {
+        data[index]["v"] = serde_json::json!((1_u64 << 53) + 1);
+        let text = serde_json::to_string(&data).unwrap();
+        let indices = select_record_indices(items(&parsed(&text)));
+        assert_eq!(indices.len(), RECORD_MAX_ITEMS);
+        assert!(indices.contains(&index), "missing row {index}");
+        data[index]["v"] = serde_json::json!(1_u64 << 53);
+    }
+}
+
+#[test]
 fn record_selection_preserves_numeric_outliers_with_enough_samples() {
     let mut values = (0..100)
         .map(|index| serde_json::json!({"id": index, "latency": 10.0}))
