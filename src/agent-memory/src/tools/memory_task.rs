@@ -224,19 +224,28 @@ fn validate_task_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Parse a task from markdown content with YAML frontmatter.
+enum TaskRead {
+    Inspect,
+    Rewrite,
+}
+
+/// Read-only tools can still show the rest of a partially readable task.
 fn parse_task(content: &str) -> Result<Task> {
+    parse_task_for(content, TaskRead::Inspect)
+}
+
+fn parse_task_for(content: &str, purpose: TaskRead) -> Result<Task> {
     let (frontmatter, body) = super::frontmatter::split_task(content)
         .ok_or_else(|| MemoryError::Other("invalid task file: missing frontmatter".into()))?;
 
-    let mut task = parse_task_header(frontmatter);
+    let mut task = parse_task_header(frontmatter, purpose)?;
     task.context = body.to_owned();
     Ok(task)
 }
 
 // Listing only needs the header. Share the field parser with resume and save
 // without copying the Markdown context for every task in the directory.
-fn parse_task_header(frontmatter: &str) -> Task {
+fn parse_task_header(frontmatter: &str, purpose: TaskRead) -> Result<Task> {
     let mut task = Task {
         id: String::new(),
         title: String::new(),
@@ -272,6 +281,12 @@ fn parse_task_header(frontmatter: &str) -> Task {
                         let flat = super::memory_import::sanitize_scalar(&item);
                         list.push(unquote_yaml(&flat));
                     }
+                } else if matches!(purpose, TaskRead::Rewrite) && !value.trim().is_empty() {
+                    // A save or close serializes the entire task. Treating an
+                    // unreadable list as empty would erase it on disk.
+                    return Err(MemoryError::Other(format!(
+                        "cannot rewrite task: convert {key} to a block list or a JSON string array"
+                    )));
                 }
                 continue;
             }
@@ -307,7 +322,7 @@ fn parse_task_header(frontmatter: &str) -> Task {
         }
     }
 
-    task
+    Ok(task)
 }
 
 fn load_task_summaries(
@@ -365,7 +380,7 @@ fn load_task_summaries(
         let Some((header, _)) = super::frontmatter::split_task(&content) else {
             continue;
         };
-        let mut task = parse_task_header(header);
+        let mut task = parse_task_header(header, TaskRead::Inspect)?;
         let selected = match status_filter {
             Some(status) => task.status == status,
             None => matches!(task.status, TaskStatus::InProgress | TaskStatus::Blocked),
@@ -429,7 +444,7 @@ fn read_task(svc: &MemoryService, id: &str) -> Result<Task> {
     validate_task_id(id)?;
     let rel = std::path::Path::new(TASKS_DIR).join(format!("{id}.md"));
     let content = crate::safe_fs::read_to_string(svc.mount.root_fd.as_fd(), &rel)?;
-    let mut task = parse_task(&content)?;
+    let mut task = parse_task_for(&content, TaskRead::Rewrite)?;
     // The file name is the id every task tool addresses. A frontmatter id
     // naming a different task must not survive the read: close and save key
     // their write on it, so keeping it would write to a file the listing
@@ -1113,6 +1128,45 @@ mod tests {
         assert_eq!(closed.next_steps, updated.next_steps);
         assert_eq!(closed.files_modified, updated.files_modified);
         assert_eq!(closed.decisions, updated.decisions);
+    }
+
+    #[test]
+    fn unsupported_inline_lists_survive_save_and_close() {
+        for (key, value) in [
+            ("next_steps", "[prepare, publish]"),
+            ("blockers", "['missing, approval', 'delay']"),
+            ("files_modified", r#"["src/lib.rs", 42]"#),
+            ("decisions", r#"["keep", ["nested"]]"#),
+            ("session_history", r#"["first",]"#),
+        ] {
+            let (_tmp, svc) = setup();
+            let path = svc.mount.root.join("tasks/release.md");
+            let original = format!("---\ntitle: Release\n{key}: {value}\n---\nnotes\n");
+            svc.write("tasks/release.md", &original, false).unwrap();
+            let preview = memory_task_resume(&svc, "release").unwrap();
+            assert!(preview.contains("notes"));
+            assert!(memory_task_list(&svc, None).unwrap().contains("release"));
+
+            let error = memory_task_save(
+                &svc,
+                "Release",
+                None,
+                Some(70),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("release"),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(key));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+            let error = memory_task_close(&svc, "release", Some("done")).unwrap_err();
+            assert!(error.to_string().contains(key));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]
