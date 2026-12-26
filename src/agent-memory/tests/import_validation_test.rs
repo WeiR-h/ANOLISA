@@ -171,6 +171,91 @@ fn import_dry_run_reports_would_be_rejections() {
 }
 
 #[test]
+fn overwrite_preview_counts_only_existing_paths_in_the_clear() {
+    let (_src, source) = setup();
+    let content = "---\ncategory: release\n---\n\nincoming";
+    source.write("notes/keep.md", content, false).unwrap();
+    source.write("tasks/new.md", content, false).unwrap();
+    let partial = memory_export(
+        &source,
+        &ExportFilter {
+            category: Some("release".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let (_tmp, svc) = setup();
+    svc.write("notes/keep.md", "local", false).unwrap();
+    svc.write("tasks/plan.md", "pending", false).unwrap();
+    let original: serde_json::Value =
+        serde_json::from_str(&memory_export(&svc, &ExportFilter::default()).unwrap()).unwrap();
+    let total = original["memories"].as_array().unwrap().len()
+        + original["tasks"].as_array().unwrap().len();
+    assert!(total >= 2);
+
+    // None of these are removed by overwrite.
+    std::fs::write(svc.mount.meta_dir.join("private.md"), "metadata").unwrap();
+    std::fs::write(svc.mount.root.join("local.txt"), "text").unwrap();
+    svc.write(".github/local.md", "config", false).unwrap();
+
+    // Only one of the two incoming paths replaces an existing file.
+    let expected = format!(
+        "{total} existing .md files, {} absent from the archive",
+        total - 1
+    );
+    for input in [&partial, &archive(&entry("notes//keep.md/"))] {
+        let preview = memory_import(&svc, input, ImportStrategy::Overwrite, true).unwrap();
+        assert!(preview.contains(&expected), "{preview}");
+        assert!(!preview.contains("Backup:"));
+    }
+    assert_eq!(svc.read("notes/keep.md").unwrap(), "local");
+    assert!(svc.mount.root.join("tasks/plan.md").is_file());
+    assert!(!svc.mount.root.join("tasks/new.md").exists());
+
+    let live = memory_import(&svc, &partial, ImportStrategy::Overwrite, false).unwrap();
+    assert!(live.contains("Backup:"), "{live}");
+    assert!(!live.contains("Overwrite plan"));
+    assert!(svc.read("notes/keep.md").unwrap().contains("incoming"));
+    assert!(svc.mount.root.join("tasks/new.md").is_file());
+    assert!(!svc.mount.root.join("tasks/plan.md").exists());
+    assert!(svc.mount.root.join(".github/local.md").is_file());
+}
+
+#[test]
+fn overwrite_preview_distinguishes_partial_import_from_a_clear() {
+    let (_tmp, svc) = setup();
+    svc.write("notes/keep.md", "local", false).unwrap();
+    let invalid = archive(&entry("notes/keep.txt"));
+    let preview = memory_import(&svc, &invalid, ImportStrategy::Overwrite, true).unwrap();
+    assert!(preview.contains("no whole-store clear"), "{preview}");
+    assert!(preview.contains("1 errors"), "{preview}");
+    for mode in [ImportStrategy::SkipExisting, ImportStrategy::Merge] {
+        let other = memory_import(&svc, &invalid, mode, true).unwrap();
+        assert!(!other.contains("Overwrite plan"));
+    }
+}
+
+#[test]
+fn overwrite_preview_does_not_report_partial_counts() {
+    let (_tmp, svc) = setup();
+    let dir = svc.mount.root.join("unreadable");
+    std::fs::create_dir(&dir).unwrap();
+    let permissions = dir.metadata().unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::read_dir(&dir).is_err();
+    let json = archive(&entry("notes/new.md"));
+    let result = memory_import(&svc, &json, ImportStrategy::Overwrite, true);
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    let preview = result.unwrap();
+    // Privileged test runners may still be able to list the directory.
+    if unreadable {
+        assert!(preview.contains("count unavailable"), "{preview}");
+        assert!(!preview.contains("absent from the archive"), "{preview}");
+    }
+}
+
+#[test]
 fn import_accepts_real_export_round_trip() {
     // Regression: a genuine export (which contains .md paths only, including
     // MEMORY.md and README.md) still imports cleanly with zero errors.
@@ -458,6 +543,7 @@ fn overwrite_empty_archive_preserves_existing_memories() {
         assert!(out.contains("0 imported"), "summary: {out}");
         assert!(out.contains("0 errors"), "summary: {out}");
         assert!(out.contains("overwrite skipped"), "summary: {out}");
+        assert!(!out.contains("Overwrite plan"), "summary: {out}");
         assert!(!out.contains("Backup:"), "unexpected backup: {out}");
         assert_eq!(
             svc.read("notes/keep.md").unwrap(),

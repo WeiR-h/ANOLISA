@@ -566,6 +566,14 @@ Backups remain until manually removed. This is not an automatic rollback:
 later write failures can leave a partial import. Pause other writers during an
 overwrite to keep the backup and imported state consistent.
 
+With `strategy="overwrite"` and `dry_run=true`, the first line counts incoming
+entries. For a nonempty archive that passes validation, the plan also counts
+existing Markdown files selected for removal and how many have no matching
+path in the archive. An incomplete scan leaves both counts unavailable.
+An empty archive skips the overwrite. If validation fails, valid entries can
+still replace individual files. The preview does not check whether the backup
+or subsequent writes will succeed.
+
 ### Error code semantics
 
 | MCP code | Meaning |

@@ -304,6 +304,14 @@ pub fn memory_import(
         summary.push_str(&format!("\nBackup: {}", path.display()));
     } else if strategy == ImportStrategy::Overwrite && archive_is_empty {
         summary.push_str("\noverwrite skipped: archive contains no entries");
+    } else if dry_run && strategy == ImportStrategy::Overwrite {
+        summary.push_str("\nOverwrite plan: ");
+        if clear_planned {
+            summary.push_str(&preview_clear(svc, &seen_paths));
+        } else {
+            summary
+                .push_str("no whole-store clear. Valid entries may still replace existing files.");
+        }
     }
 
     if !report.errors.is_empty() {
@@ -462,19 +470,18 @@ fn import_single(
     }
 }
 
-/// Remove all .md files under the mount root (for overwrite strategy).
-/// Respects reserved paths (.anolisa, .git*, etc.)
-fn remove_all_memories(svc: &MemoryService) -> Result<usize> {
-    let meta_dir = svc.mount.meta_dir.clone();
-    let mut removed = 0;
-
-    for entry in walkdir::WalkDir::new(&svc.mount.root)
+/// Share the removal scope with dry runs without reading file contents.
+fn overwrite_candidates(
+    svc: &MemoryService,
+) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> + '_ {
+    let meta_dir = &svc.mount.meta_dir;
+    walkdir::WalkDir::new(&svc.mount.root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
             // Skip meta directory and reserved paths
             let path = e.path();
-            if path.starts_with(&meta_dir) {
+            if path.starts_with(meta_dir) {
                 return false;
             }
             // Check for reserved segments (.git*, etc.)
@@ -490,18 +497,41 @@ fn remove_all_memories(svc: &MemoryService) -> Result<usize> {
             }
             true
         })
-    {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
+        .filter(|entry| match entry {
+            Ok(e) => e.file_type().is_file() && e.path().extension().is_some_and(|ext| ext == "md"),
+            Err(_) => true,
+        })
+}
+
+/// The per-entry summary cannot account for files outside the incoming archive.
+fn preview_clear(svc: &MemoryService, incoming: &std::collections::HashSet<String>) -> String {
+    let mut total = 0usize;
+    let mut absent = 0usize;
+    for entry in overwrite_candidates(svc) {
+        let Ok(entry) = entry else {
+            return "clear existing .md files before import (count unavailable: incomplete scan)."
+                .into();
         };
-        if !entry.file_type().is_file() {
-            continue;
+        total += 1;
+        let name = entry
+            .path()
+            .strip_prefix(&svc.mount.root)
+            .ok()
+            .and_then(Path::to_str);
+        if !name.is_some_and(|path| incoming.contains(path)) {
+            absent += 1;
         }
+    }
+    format!("clear {total} existing .md files, {absent} absent from the archive.")
+}
+
+/// Remove all .md files under the mount root (for overwrite strategy).
+/// Respects reserved paths (.anolisa, .git*, etc.)
+fn remove_all_memories(svc: &MemoryService) -> Result<usize> {
+    let mut removed = 0;
+    // Preserve the existing best-effort cleanup on traversal errors.
+    for entry in overwrite_candidates(svc).flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
-            continue;
-        }
         // Validate path is within sandbox and no symlink traversal
         let rel_path = crate::ns::paths::relative_to_mount(&svc.mount, path);
         if crate::safe_fs::assert_no_symlink_traversal(
