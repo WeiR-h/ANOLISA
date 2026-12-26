@@ -149,6 +149,55 @@ fn independent_runtime_modes_keep_comparison_and_semantic_unmeasured() {
     }
 }
 
+fn one_suite(label: &str) -> TestDirectory {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("l3-{label}-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let dir = TestDirectory(root);
+    let suite = dir.0.join("pipeline");
+    std::fs::create_dir(&suite).unwrap();
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/assets/pipeline/simple.json"),
+        suite.join("simple.json"),
+    )
+    .unwrap();
+    dir
+}
+
+#[test]
+fn asset_scan_distinguishes_an_absent_suite_from_a_failed_scan() {
+    use tokenless_l3_bench::l3::{L3Error, asset::load_all};
+
+    let dir = one_suite("optional");
+    assert_eq!(load_all(&dir.0).unwrap().len(), 1);
+    let other = dir.0.join("scenario");
+    std::fs::write(&other, "not a directory").unwrap();
+    assert!(matches!(
+        load_all(&dir.0),
+        Err(L3Error::AssetRead { path, .. }) if path == other.display().to_string()
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn asset_scan_reports_a_broken_nested_entry_even_with_valid_siblings() {
+    use tokenless_l3_bench::l3::{L3Error, asset::load_all};
+
+    let dir = one_suite("nested");
+    let nested = dir.0.join("scenario/subset");
+    std::fs::create_dir_all(&nested).unwrap();
+    let link = nested.join("missing-assets");
+    std::os::unix::fs::symlink("absent", &link).unwrap();
+    assert!(matches!(
+        load_all(&dir.0),
+        Err(L3Error::AssetRead { path, source })
+            if path == link.display().to_string() && source.kind() == std::io::ErrorKind::NotFound
+    ));
+}
+
 struct TestDirectory(std::path::PathBuf);
 impl Drop for TestDirectory {
     fn drop(&mut self) {

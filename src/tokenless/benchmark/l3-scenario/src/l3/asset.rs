@@ -172,12 +172,20 @@ impl Scenario {
 ///
 /// # Errors
 ///
-/// Returns [`L3Error::NoAssets`] when nothing was found, and propagates read
-/// and parse failures with the offending path attached.
+/// A suite may be absent in a partially generated tree. Returns
+/// [`L3Error::NoAssets`] when neither suite has assets. Discovery, read and
+/// parse errors in an existing suite include the offending path.
 pub fn load_all(root: &Path) -> Result<Vec<Scenario>, L3Error> {
     let mut paths = Vec::new();
     for suite in [Suite::Pipeline, Suite::Scenario] {
-        collect_json(&root.join(suite.dir()), &mut paths);
+        let dir = root.join(suite.dir());
+        // Only a missing suite is optional. A broken link or a directory
+        // that disappears during traversal means the scan is incomplete.
+        match dir.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(read_error(&dir, e)),
+            Ok(_) => collect_json(&dir, &mut paths)?,
+        }
     }
     if paths.is_empty() {
         return Err(L3Error::NoAssets(root.display().to_string()));
@@ -186,10 +194,7 @@ pub fn load_all(root: &Path) -> Result<Vec<Scenario>, L3Error> {
 
     let mut out = Vec::with_capacity(paths.len());
     for path in paths {
-        let text = std::fs::read_to_string(&path).map_err(|source| L3Error::AssetRead {
-            path: path.display().to_string(),
-            source,
-        })?;
+        let text = std::fs::read_to_string(&path).map_err(|e| read_error(&path, e))?;
         let scenario: Scenario =
             serde_json::from_str(&text).map_err(|source| L3Error::AssetParse {
                 path: path.display().to_string(),
@@ -200,20 +205,23 @@ pub fn load_all(root: &Path) -> Result<Vec<Scenario>, L3Error> {
     Ok(out)
 }
 
-/// Recursively gather `*.json` under `dir`, ignoring a missing directory so a
-/// partially generated tree still runs the suites that do exist.
-fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_json(&path, out);
+fn read_error(path: &Path, source: std::io::Error) -> L3Error {
+    L3Error::AssetRead {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), L3Error> {
+    for entry in std::fs::read_dir(dir).map_err(|e| read_error(dir, e))? {
+        let path = entry.map_err(|e| read_error(dir, e))?.path();
+        if path.metadata().map_err(|e| read_error(&path, e))?.is_dir() {
+            collect_json(&path, out)?;
         } else if path.extension().is_some_and(|e| e == "json") {
             out.push(path);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

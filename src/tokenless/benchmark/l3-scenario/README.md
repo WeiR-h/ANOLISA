@@ -32,6 +32,10 @@ two suites are separate top-level directories:
 | `assets/pipeline/` | `bench_transforms.py::TestPipelinePerformance` | 3 |
 | `assets/scenario/` | `bench_latency.py::generate_scenarios()`, grouped by the reference's own `content_type` | 34 |
 
+Either suite directory may be absent when generating a subset. If the runner
+cannot scan an existing suite or inspect an entry, it reports the failing path
+and stops before writing reports. A run needs at least one scenario.
+
 ### `assets/pipeline/` — whole-conversation shapes, with the reference's latency targets
 
 | Scenario | Shape | reference target |
