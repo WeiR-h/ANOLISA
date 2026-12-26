@@ -106,15 +106,15 @@ pub struct TaskSummary {
 }
 
 impl Task {
-    fn to_summary(&self) -> TaskSummary {
+    fn into_summary(self) -> TaskSummary {
         TaskSummary {
-            id: self.id.clone(),
-            title: self.title.clone(),
+            id: self.id,
+            title: self.title,
             status: self.status.to_string(),
             progress: self.progress,
             next_steps_count: self.next_steps.len(),
             files_count: self.files_modified.len(),
-            updated_at: self.updated_at.clone(),
+            updated_at: self.updated_at,
         }
     }
 
@@ -229,9 +229,14 @@ fn parse_task(content: &str) -> Result<Task> {
     let (frontmatter, body) = super::frontmatter::split_task(content)
         .ok_or_else(|| MemoryError::Other("invalid task file: missing frontmatter".into()))?;
 
-    // Parse frontmatter as YAML (using serde_yaml via serde_json roundtrip).
-    // We use a simple line-by-line parser for the known fields since we
-    // don't want to add a yaml dependency.
+    let mut task = parse_task_header(frontmatter);
+    task.context = body.to_owned();
+    Ok(task)
+}
+
+// Listing only needs the header. Share the field parser with resume and save
+// without copying the Markdown context for every task in the directory.
+fn parse_task_header(frontmatter: &str) -> Task {
     let mut task = Task {
         id: String::new(),
         title: String::new(),
@@ -244,7 +249,7 @@ fn parse_task(content: &str) -> Result<Task> {
         session_history: Vec::new(),
         created_at: String::new(),
         updated_at: String::new(),
-        context: body.to_string(),
+        context: String::new(),
     };
 
     let mut current_list: Option<&mut Vec<String>> = None;
@@ -302,11 +307,13 @@ fn parse_task(content: &str) -> Result<Task> {
         }
     }
 
-    Ok(task)
+    task
 }
 
-/// Load all tasks from the tasks/ directory.
-fn load_all_tasks(svc: &MemoryService) -> Result<Vec<Task>> {
+fn load_task_summaries(
+    svc: &MemoryService,
+    status_filter: Option<TaskStatus>,
+) -> Result<Vec<TaskSummary>> {
     let mut tasks = Vec::new();
     let tasks_path = std::path::Path::new(TASKS_DIR);
 
@@ -355,11 +362,18 @@ fn load_all_tasks(svc: &MemoryService) -> Result<Vec<Task>> {
             Ok(c) => c,
             Err(_) => continue,
         };
-        let Ok(mut task) = parse_task(&content) else {
+        let Some((header, _)) = super::frontmatter::split_task(&content) else {
             continue;
         };
-        task.id = stem.to_string();
-        tasks.push((parse_created_at(&task.updated_at), task));
+        let mut task = parse_task_header(header);
+        let selected = match status_filter {
+            Some(status) => task.status == status,
+            None => matches!(task.status, TaskStatus::InProgress | TaskStatus::Blocked),
+        };
+        if selected {
+            task.id = stem.to_owned();
+            tasks.push((parse_created_at(&task.updated_at), task.into_summary()));
+        }
     }
 
     tasks.sort_by(|(left_time, left), (right_time, right)| {
@@ -611,20 +625,7 @@ pub fn memory_task_resume(svc: &MemoryService, id: &str) -> Result<String> {
 /// List tasks, optionally filtered by status.
 pub fn memory_task_list(svc: &MemoryService, status_filter: Option<&str>) -> Result<String> {
     let parsed_status = status_filter.map(parse_task_status).transpose()?;
-    let tasks = load_all_tasks(svc)?;
-
-    let filtered: Vec<TaskSummary> = tasks
-        .iter()
-        .filter(|t| {
-            if let Some(status) = parsed_status {
-                t.status == status
-            } else {
-                // Default: show active tasks (in-progress + blocked).
-                matches!(t.status, TaskStatus::InProgress | TaskStatus::Blocked)
-            }
-        })
-        .map(|t| t.to_summary())
-        .collect();
+    let filtered = load_task_summaries(svc, parsed_status)?;
 
     svc.audit_log(
         AuditEntry::new("memory_task_list")
@@ -887,6 +888,43 @@ mod tests {
         // List done (should be empty JSON array, per documented schema).
         let list_done = memory_task_list(&svc, Some("done")).unwrap();
         assert_eq!(list_done, "[]");
+    }
+
+    #[test]
+    fn list_tasks_reports_only_matching_headers_but_validates_the_whole_file() {
+        let (_tmp, svc) = setup();
+        let header = concat!(
+            "---\nid: stale\ntitle: \"Release\"\nstatus: blocked\nprogress: 65\n",
+            "next_steps:\n  - \"Verify\"\n  - \"Ship\"\nfiles_modified:\n  - \"plan.md\"\n",
+            "updated_at: 2026-12-02T02:00:00Z\n---\n",
+        );
+        let context = "status: done\n---\n  - not a step\n".repeat(1024);
+        svc.write("tasks/release.md", &format!("{header}{context}"), false)
+            .unwrap();
+        svc.write("tasks/done.md", "---\nstatus: done\n---\nFinished", false)
+            .unwrap();
+        // A readable header alone is not enough to make a task resumable.
+        let mut corrupt = format!("{header}{context}").into_bytes();
+        corrupt.push(0xff);
+        std::fs::write(svc.mount.root.join("tasks/corrupt.md"), corrupt).unwrap();
+
+        for filter in [None, Some("blocked")] {
+            let rows = memory_task_list(&svc, filter).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&rows).unwrap(),
+                serde_json::json!([{
+                    "id": "release",
+                    "title": "Release",
+                    "status": "blocked",
+                    "progress": 65,
+                    "next_steps_count": 2,
+                    "files_count": 1,
+                    "updated_at": "2026-12-02T02:00:00Z",
+                }])
+            );
+        }
+        assert_eq!(memory_task_list(&svc, Some("cancelled")).unwrap(), "[]");
+        assert_eq!(read_task(&svc, "release").unwrap().context, context);
     }
 
     #[test]
@@ -1233,7 +1271,7 @@ body"#,
         // must not be listed either.
         std::fs::write(tasks_dir.join("bad.id.md"), "---\nid: bad.id\n---\n").unwrap();
 
-        let tasks = load_all_tasks(&svc).unwrap();
+        let tasks = load_task_summaries(&svc, None).unwrap();
         assert_eq!(tasks.len(), 1, "only the addressable task is listed");
         assert_eq!(
             tasks[0].id, "real-id",
