@@ -540,6 +540,77 @@ def test_duplicate_l3_lifecycle_identity_is_refused(tmp_path):
         l3(path)
 
 
+@pytest.mark.parametrize(
+    "layer, loader, known, other, label",
+    [
+        (
+            "l1",
+            l1,
+            "offloaded-with-marker",
+            "unrecoverable-deletion",
+            "原文放在存储，正文留恢复标记",
+        ),
+        ("l2", l2, "retrievable", "unrecoverable", "原文可从存储找回，需要调用"),
+    ],
+)
+@pytest.mark.parametrize("pad", ["", " "])
+def test_duplicate_recovery(tmp_path, capsys, layer, loader, known, other, label, pad):
+    def measurement(index, recovery):
+        row = {
+            "input": "private-payload",
+            "output": "short",
+            "tokens_before": 12,
+            "tokens_after": 6,
+            "latency_s": index / 1000,
+        }
+        if layer == "l1":
+            row["case"] = {"id": "s", "input": row.pop("input"), "domain": "json"}
+            if recovery is not None:
+                row["retention_form"] = recovery
+            entry = row
+        else:
+            row["sample_id"] = "s"
+            if recovery is not None:
+                row["entry"] = {"post_tool": {"recoverability": recovery}}
+            entry = {"side": "tokenless", "mode": "default", "category": "json", "row": row}
+        return save(tmp_path / f"input-{index}.json", {"rows": [entry]})
+
+    first = measurement(1, f"{pad}{known}{pad}")
+    second = measurement(2, f"{pad}{other}{pad}")
+    missing = measurement(3, None)
+    same = measurement(4, known)
+    unfamiliar = measurement(5, "future-recovery")
+    out = tmp_path / "reports"
+    out.mkdir()
+    targets = [out / name for name in ("tokenless-report_zh.md", "comparison-report_zh.md")]
+    for target in targets:
+        target.write_bytes(b"previous")
+
+    def args(paths):
+        return [arg for path in paths for arg in (f"--{layer}", str(path))] + ["--out", str(out)]
+
+    for paths in ((first, second), (second, first), (missing, first, second)):
+        assert main(args(paths)) == 2
+        error = capsys.readouterr().err
+        assert f"{layer.upper()} 同一测量的恢复状态不一致" in error
+        assert "private-payload" not in error
+        assert all(target.read_bytes() == b"previous" for target in targets)
+
+    for paths, timings in (
+        ((first, missing), [1, 3]),
+        ((missing, first), [1, 3]),
+        ((first, same), [1, 4]),
+        ((first, unfamiliar), [1, 5]),
+        ((unfamiliar, first), [1, 5]),
+    ):
+        (merged,) = combine(loader(paths[0]) + loader(paths[1]))
+        assert merged.recovery == known
+        assert merged.observations == 2
+        assert sorted(merged.latency_ms) == timings
+        assert main(args(paths)) == 0
+        assert all(label in target.read_text(encoding="utf-8") for target in targets)
+
+
 @pytest.mark.parametrize("layer, loader", [("l1", l1), ("l2", l2)])
 @pytest.mark.parametrize(
     "scores",
