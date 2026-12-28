@@ -221,8 +221,13 @@ export default definePluginEntry({
         _ctx: Record<string, unknown>,
       ) => {
         try {
-          const userMessage = event.prompt;
-          if (!userMessage || userMessage.trim().length < 3) return;
+          const trimmed = event.prompt?.trim();
+          if (!trimmed) return;
+          // The short-query fallback can match two Han characters even when
+          // they occupy only two UTF-16 code units. Keep skipping short replies.
+          const hanPair = /^\p{Script=Han}{2}$/u.test(trimmed);
+          if (!hanPair && trimmed.length < 3) return;
+          const userMessage = hanPair ? trimmed : event.prompt;
 
           // BM25 keyword search performs poorly on long natural-language
           // prompts: stopwords dilute TF-IDF signal so no document reaches

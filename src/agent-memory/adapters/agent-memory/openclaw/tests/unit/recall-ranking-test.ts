@@ -1,10 +1,10 @@
 /**
  * Rank fusion preserves query order and payload identity without comparing
- * raw BM25 scores. The registered-hook case keeps successful candidate hits
- * when an intervening search fails.
+ * raw BM25 scores. The hook tests exercise short prompts and keep successful
+ * candidate hits when an intervening search fails.
  */
 
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -93,14 +93,13 @@ describe("auto-recall reciprocal-rank fusion", () => {
   });
 });
 
-it("the registered prompt hook fuses successful queries across a failed candidate", async (t) => {
+async function registerRecall(t: TestContext, search: McpStdioClient["callToolByName"]) {
   const plugin = (await import("../../src/index.js")).default;
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "memory-recall-ranking-"));
   const binaryPath = path.join(binDir, "agent-memory");
   fs.writeFileSync(binaryPath, "#!/bin/sh\nexit 0\n");
   fs.chmodSync(binaryPath, 0o755);
   const realCall = McpStdioClient.prototype.callToolByName;
-  const calls: { name: string; args: Record<string, unknown> }[] = [];
   const warnings: string[] = [];
   const hooks = new Map<string, (...args: never[]) => unknown>();
   let dispose: (() => Promise<void>) | undefined;
@@ -114,12 +113,7 @@ it("the registered prompt hook fuses successful queries across a failed candidat
       fs.rmSync(binDir, { recursive: true, force: true });
     }
   });
-  McpStdioClient.prototype.callToolByName = async function (name, args) {
-    calls.push({ name, args });
-    if (calls.length === 1) return JSON.stringify([hit("a", "first memory", 1000), hit("b", "lower payload")]);
-    if (calls.length === 2) throw new Error("candidate unavailable");
-    return JSON.stringify([hit("b", "best payload", 0.001), hit("c", "last memory", 5000)]);
-  };
+  McpStdioClient.prototype.callToolByName = search;
   plugin.register({
     lifecycle: {
       onDispose: (cleanup: () => Promise<void>) => {
@@ -139,6 +133,17 @@ it("the registered prompt hook fuses successful queries across a failed candidat
   const hook = hooks.get("before_prompt_build")! as unknown as (
     event: { prompt: string }, context: Record<string, unknown>,
   ) => Promise<{ prependContext: string } | undefined>;
+  return { hook, warnings };
+}
+
+it("the registered prompt hook fuses successful queries across a failed candidate", async (t) => {
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const { hook, warnings } = await registerRecall(t, async function (name, args) {
+    calls.push({ name, args });
+    if (calls.length === 1) return JSON.stringify([hit("a", "first memory", 1000), hit("b", "lower payload")]);
+    if (calls.length === 2) throw new Error("candidate unavailable");
+    return JSON.stringify([hit("b", "best payload", 0.001), hit("c", "last memory", 5000)]);
+  });
   const prompt = "What is the secret codeword for our session today?";
   const result = await hook({ prompt }, {});
   assert.ok(calls.length >= 3, "exercise a success before and after a failed candidate");
@@ -149,4 +154,23 @@ it("the registered prompt hook fuses successful queries across a failed candidat
   assert.match(result.prependContext, /2\. first memory \[path: a,/);
   assert.match(result.prependContext, /3\. last memory \[path: c,/);
   assert.doesNotMatch(result.prependContext, /lower payload/);
+});
+
+it("recalls two Han characters without searching single characters or short replies", async (t) => {
+  const queries: unknown[] = [];
+  const { hook } = await registerRecall(t, async (_name, args) => {
+    queries.push(args.query);
+    return JSON.stringify([hit("garden", "cherry blossom")]);
+  });
+
+  for (const prompt of ["", "  ", "花", "𠮷", "OK", "a花"]) {
+    assert.equal(await hook({ prompt }, {}), undefined, prompt);
+  }
+  assert.deepEqual(queries, []);
+
+  for (const prompt of ["花名", "𠮷野", " \t小云\n", "樱花", "花名是"]) {
+    const result = await hook({ prompt }, {});
+    assert.deepEqual(queries.splice(0), [prompt.trim()], prompt);
+    assert.ok(result?.prependContext.includes("cherry blossom"), prompt);
+  }
 });

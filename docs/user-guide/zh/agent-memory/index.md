@@ -146,6 +146,9 @@ RPM 使用 `/usr/share/anolisa/mcp-servers/agent-memory.json`。
 
 ### OpenClaw
 
+当提示词只有两个汉字（如 `花名` 或 `𠮷野`）时，OpenClaw 在构建提示前会去掉
+首尾空白，再用这个词搜索记忆。单个字符和 `OK` 这样的简短回复会跳过自动召回。
+
 以普通用户从源码安装后，使用以下命令注册插件，替换下文的 RPM 路径：
 
 ```bash
