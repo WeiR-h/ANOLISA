@@ -132,6 +132,14 @@ Flat `*.json` files include hidden copies such as `.backup.json`.
 Keep backups outside `run/results/` to avoid counting them or
 stopping a report on malformed or conflicting data.
 
+The live `remote_fleet.sh status` count (`instances_done`) includes both
+successful and failed results. Each instance counts once per arm of the
+selected repeat. In `sweep-summary.txt`, `instances_completed` counts
+successful results and `harness_failures` counts the rest. Both use the
+same copy rules as the analyzers. A read error or a conflicting copy
+makes the affected counts `unknown`. These diagnostics do not decide
+whether an arm passes its evidence checks.
+
 A missing `run/results/` directory counts as empty. If an analyzer
 encounters a directory scan or file I/O error, it leaves the previous
 report untouched. Check the reported path and restore access before

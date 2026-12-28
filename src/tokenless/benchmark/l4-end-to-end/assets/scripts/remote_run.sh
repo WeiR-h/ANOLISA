@@ -598,16 +598,10 @@ PY
             fi ;;
     esac
 
-    python3 - "$out/run/results" <<'PY' | tee -a "$SUMMARY"
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-files = sorted(root.glob("*.json")) if root.is_dir() else []
-bad = [json.loads(p.read_text()) for p in files]
-failed = [d for d in bad if not d.get("success")]
-print(f"  instances_completed={len(files) - len(failed)} harness_failures={len(failed)}")
-for d in failed[:5]:
-    print(f"    failed {d.get('instance_id')}: {d.get('error')}")
-PY
+    # Diagnostics only. A damaged result must not produce a plausible count
+    # or change the evidence checks that decide the arm verdict.
+    python3 "$SCRIPTS/l4_run_results.py" --arm "$out" 2>&1 | tee -a "$SUMMARY" \
+        || note "  instances_completed=unknown harness_failures=unknown"
 
     if [ -n "$PORT" ]; then
         python3 - "$out/stats.before.json" "$out/stats.after.json" "$INSTANCE_COUNT" <<'PY' | tee -a "$SUMMARY"

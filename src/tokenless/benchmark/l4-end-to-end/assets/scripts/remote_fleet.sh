@@ -351,7 +351,7 @@ phase_status() {
         out=""
         for attempt in 1 2 3 4 5; do
             out=$(rsh "$host" bash -s <<REMOTE 2>&1
-W=$L4_REMOTE_WORK
+W="$L4_REMOTE_WORK"
 # grep -c prints 0 and exits 1 when nothing matches, so only the status is dropped.
 count() { grep -c "\$1" "\$2" 2>/dev/null || true; }
 alive=no; pgrep -f remote_run.sh >/dev/null 2>&1 && alive=yes
@@ -359,8 +359,8 @@ sum=\$W/out/repeat-${L4_REPEAT:-1}/sweep-summary.txt
 arms=\$(count '^\[sweep\] --- arm ' "\$sum")
 done_arms=\$(count 'runner rc=' "\$sum")
 guards=\$(count 'GUARD FAILED' "\$sum")
-res=\$(ls \$W/out/repeat-${L4_REPEAT:-1}/arm-*/run/results/*.json 2>/dev/null | wc -l | tr -d ' ')
-echo "alive=\$alive arms_started=\${arms:-0} arms_finished=\${done_arms:-0} instances_done=\${res:-0} guard_failures=\${guards:-0}"
+res=\$(python3 "$REMOTE_SCRIPTS/l4_run_results.py" --repeat "\${sum%/*}") || res=unknown
+echo "alive=\$alive arms_started=\${arms:-0} arms_finished=\${done_arms:-0} instances_done=\${res:-unknown} guard_failures=\${guards:-0}"
 REMOTE
 )
             case $out in *alive=*) break ;; esac

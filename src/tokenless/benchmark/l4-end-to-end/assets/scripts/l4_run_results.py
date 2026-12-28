@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import json
 import os
@@ -135,3 +136,41 @@ def load_instance_results(
         results[instance_id] = document
         paths[instance_id] = path
     return results
+
+
+def _progress() -> None:
+    parser = argparse.ArgumentParser(description="Report L4 sweep progress")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--arm", type=Path, help="summarize a finished arm")
+    target.add_argument("--repeat", type=Path, help="count results across live arms")
+    args = parser.parse_args()
+    if args.arm is not None:
+        results = load_instance_results(args.arm)
+        failed = [d for d in results.values() if d.get("success") is not True]
+        print(
+            f"  instances_completed={len(results) - len(failed)} "
+            f"harness_failures={len(failed)}"
+        )
+        for doc in failed[:5]:
+            print(f"    failed {doc['instance_id']}: {doc.get('error')}")
+        return
+
+    # An arm may not have started yet. Never count a previous attempt or
+    # collapse the same instance across different arms.
+    try:
+        entries = sorted(args.repeat.iterdir())
+    except FileNotFoundError:
+        entries = []
+    except OSError as exc:
+        parser.error(f"cannot scan L4 repeat {args.repeat}: {exc}")
+    print(
+        sum(
+            len(load_instance_results(arm))
+            for arm in entries
+            if fnmatch.fnmatchcase(arm.name, "arm-[a-z]")
+        )
+    )
+
+
+if __name__ == "__main__":
+    _progress()
