@@ -167,7 +167,11 @@ pub fn log(root: &Path, limit: usize, path: Option<&str>) -> Result<Vec<LogEntry
     walk.set_sorting(git2::Sort::TIME)
         .map_err(|e| MemoryError::Other(format!("git sort: {e}")))?;
 
-    let path_filter = path.filter(|p| !p.is_empty()).map(Path::new);
+    // Preserve Path equality: repeated separators
+    // and internal dots are insignificant, but a leading dot is significant.
+    let path_filter = path
+        .filter(|p| !p.is_empty())
+        .map(|p| Path::new(p).components().collect::<std::path::PathBuf>());
     let mut out = Vec::new();
     for oid in walk.flatten() {
         let commit = match repo.find_commit(oid) {
@@ -175,10 +179,9 @@ pub fn log(root: &Path, limit: usize, path: Option<&str>) -> Result<Vec<LogEntry
             Err(_) => continue,
         };
 
-        if let Some(p) = path_filter {
+        if let Some(p) = path_filter.as_deref() {
             // Skip commits that don't touch the path.
-            let touched = commit_touches_path(&repo, &commit, p);
-            if !touched {
+            if !commit_touches_path(&commit, p).unwrap_or(false) {
                 continue;
             }
         }
@@ -203,38 +206,25 @@ pub fn log(root: &Path, limit: usize, path: Option<&str>) -> Result<Vec<LogEntry
     Ok(out)
 }
 
-fn commit_touches_path(repo: &Repository, commit: &git2::Commit, path: &Path) -> bool {
-    let tree = match commit.tree() {
-        Ok(t) => t,
-        Err(_) => return false,
+// Compare the same two trees as a first-parent diff, but visit only
+// the requested path. A directory itself was never a file delta.
+fn commit_touches_path(
+    commit: &git2::Commit,
+    path: &Path,
+) -> std::result::Result<bool, git2::Error> {
+    let file = |tree: git2::Tree<'_>| match tree.get_path(path) {
+        Ok(entry) if entry.kind() == Some(git2::ObjectType::Tree) => Ok(None),
+        Ok(entry) => Ok(Some((entry.id(), entry.filemode()))),
+        Err(err) if err.code() == git2::ErrorCode::NotFound => Ok(None),
+        Err(err) => Err(err),
     };
-    let parent_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
-
-    let diff = match parent_tree.as_ref() {
-        Some(pt) => repo.diff_tree_to_tree(Some(pt), Some(&tree), None),
-        None => repo.diff_tree_to_tree(None, Some(&tree), None),
+    let current = file(commit.tree()?)?;
+    // As before, compare against an empty tree when no parent tree is available.
+    let previous = match commit.parent(0).ok().and_then(|parent| parent.tree().ok()) {
+        Some(tree) => file(tree)?,
+        None => None,
     };
-    let diff = match diff {
-        Ok(d) => d,
-        Err(_) => return false,
-    };
-
-    let mut hit = false;
-    let _ = diff.foreach(
-        &mut |delta, _| {
-            let p = delta.new_file().path().or_else(|| delta.old_file().path());
-            if let Some(p) = p {
-                if p == path {
-                    hit = true;
-                }
-            }
-            true
-        },
-        None,
-        None,
-        None,
-    );
-    hit
+    Ok(current != previous)
 }
 
 /// Restore `path` in the working tree to its content at HEAD.
@@ -456,6 +446,71 @@ mod tests {
         let entries = log(tmp.path(), 10, None).unwrap();
         // Only the initial "init" commit, no empty "no-op" entry.
         assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn log_matches_literal_files_and_tracks_mode_changes_and_deletions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join("notes/[ab].md");
+        std::fs::create_dir(root.join("notes")).unwrap();
+        std::fs::write(&file, "seed").unwrap();
+        init(root).unwrap();
+        let first = log(root, 1, None).unwrap().remove(0).hash;
+        std::fs::write(root.join("notes/a.md"), "unrelated").unwrap();
+        commit_all(root, "sibling").unwrap().unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = commit_all(root, "make executable").unwrap().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let removed = commit_all(root, "remove").unwrap().unwrap();
+
+        let history = |path, limit| {
+            log(root, limit, Some(path))
+                .unwrap()
+                .into_iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>()
+        };
+        // Commit times can tie within a second. Verify membership independently
+        // of the tie order selected by the time-sorted walk.
+        let mut hits = history("notes/[ab].md", 10);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(history("notes/[ab].md", 1), hits[..1]);
+        assert_eq!(history("notes//./[ab].md", 10), hits);
+        hits.sort();
+        let mut expected = [first, mode, removed];
+        expected.sort();
+        assert_eq!(hits, expected);
+        for path in ["notes", "notes/*.md", "notes/missing.md", "./notes/a.md"] {
+            assert!(history(path, 10).is_empty(), "{path}");
+        }
+    }
+
+    #[test]
+    fn log_treats_directory_replacements_as_file_additions_and_deletions() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let path = root.join("item");
+        std::fs::write(&path, "file").unwrap();
+        init(root).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("child"), "one").unwrap();
+        commit_all(root, "to directory").unwrap().unwrap();
+        std::fs::write(path.join("child"), "two").unwrap();
+        commit_all(root, "edit child").unwrap().unwrap();
+        std::fs::remove_file(path.join("child")).unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "again").unwrap();
+        commit_all(root, "to file").unwrap().unwrap();
+
+        let history = log(root, 10, Some("item")).unwrap();
+        assert_eq!(history.len(), 3);
+        assert!(history.iter().any(|entry| entry.summary == "to file"));
+        assert!(history.iter().any(|entry| entry.summary == "to directory"));
+        assert_eq!(log(root, 10, Some("item/child")).unwrap().len(), 3);
     }
 
     #[test]
