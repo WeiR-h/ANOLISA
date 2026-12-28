@@ -166,11 +166,13 @@ fn analyze_session_logs(dir: &Path, profile: &mut UserProfile) -> Result<()> {
                 }
             }
 
-            // Track edited files
-            if tool == "mem_edit" || tool == "mem_write" {
-                if !path_str.is_empty() {
-                    *edited_files.entry(path_str.to_string()).or_insert(0) += 1;
-                }
+            // All attempts count toward tool usage above, but only successful
+            // writes and edits are evidence of work on a file.
+            if matches!(tool, "mem_edit" | "mem_write")
+                && entry["ok"].as_bool() == Some(true)
+                && !path_str.is_empty()
+            {
+                *edited_files.entry(path_str.to_string()).or_insert(0) += 1;
             }
         }
     }
@@ -624,6 +626,62 @@ mod tests {
         let toml_str = toml::to_string(&entry).unwrap();
         assert!(toml_str.contains("test"));
         assert!(toml_str.contains("5"));
+    }
+
+    #[test]
+    fn active_files_require_successful_changes_but_tool_usage_counts_attempts() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = [
+            ("mem_write", "active.md", true),
+            ("mem_edit", "active.md", false),
+            ("mem_edit", "active.md", true),
+            ("mem_write", "active.md", true),
+            ("mem_write", "once.md", true),
+            ("mem_write", "once.md", false),
+            ("mem_write", "once.md", false),
+            ("mem_edit", "absent.md", false),
+            ("mem_edit", "absent.md", false),
+            ("mem_edit", "absent.md", false),
+        ]
+        .map(|(tool, path, ok)| {
+            serde_json::to_string(&AuditEntry::new(tool).path(path).ok(ok)).unwrap()
+        })
+        .join("\n");
+        std::fs::write(dir.path().join("session.jsonl"), log).unwrap();
+
+        let mut profile = UserProfile::default();
+        analyze_session_logs(dir.path(), &mut profile).unwrap();
+
+        assert_eq!(profile.tool_calls_analyzed, 10);
+        assert_eq!(profile.preferences.len(), 2);
+        assert!(
+            profile
+                .preferences
+                .iter()
+                .all(|item| item.evidence_count == 5)
+        );
+        assert_eq!(profile.context.len(), 1);
+        assert_eq!(
+            profile.context[0].description,
+            "actively working on: active.md"
+        );
+        assert_eq!(profile.context[0].evidence_count, 3);
+    }
+
+    #[test]
+    fn missing_or_non_boolean_outcomes_are_not_evidence_of_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = r#"{"tool":"mem_write","path":"file.md","ok":true}
+{"tool":"mem_edit","path":"file.md","ok":true}
+{"tool":"mem_edit","path":"file.md"}
+{"tool":"mem_write","path":"file.md","ok":"true"}
+{"tool":"mem_write","path":"file.md","ok":1}"#;
+        std::fs::write(dir.path().join("session.jsonl"), log).unwrap();
+
+        let mut profile = UserProfile::default();
+        analyze_session_logs(dir.path(), &mut profile).unwrap();
+        assert_eq!(profile.tool_calls_analyzed, 5);
+        assert!(profile.context.is_empty());
     }
 
     #[test]
