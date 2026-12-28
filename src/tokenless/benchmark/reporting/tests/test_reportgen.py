@@ -2160,21 +2160,16 @@ def test_l4_empty_error_ids_still_scores(tmp_path):
     assert rows[0].task["resolved"] == 1
 
 
-def test_l4_malformed_error_ids_raise(tmp_path):
+@pytest.mark.parametrize("field", ["error_ids", "unresolved_ids", "empty_patch_ids"])
+def test_l4_malformed_negative_verdict_ids_raise(tmp_path, field):
     from reportgen.l4 import load
 
     root = l4_snapshot(tmp_path)
-    arm = root / "out/repeat-1/arm-b"
-    evaluation = root / "eval/repeat-1-arm-b"
-    for error_ids in ("fixture", [1], ["fixture", "fixture"], ["outside"]):
-        save(
-            evaluation / "evaluate/model.run.json",
-            {"resolved_ids": ["fixture"], "error_ids": error_ids},
-        )
-        (evaluation / ".eval-complete").write_text(
-            digest((arm / "run/preds.json").read_text()) + " run\n"
-        )
-        with pytest.raises(ReportError, match="error_ids"):
+    score_l4_snapshot(root, [])
+    path = root / "eval/repeat-1-arm-b/evaluate/model.run.json"
+    for ids in (False, {}, "fixture", [1], ["fixture", "fixture"], ["outside"]):
+        save(path, {"resolved_ids": [], field: ids})
+        with pytest.raises(ReportError, match=field):
             load(root)
 
 
@@ -2294,6 +2289,24 @@ def test_l4_nested_prediction_identity_outside_selection_is_diagnosed(tmp_path):
 
     with pytest.raises(ReportError, match="选定任务集之外"):
         load(root)
+
+
+@pytest.mark.parametrize("field", ["unresolved_ids", "empty_patch_ids"])
+def test_l4_conflicting_verdict_preserves_reports(tmp_path, field):
+    root = l4_snapshot(tmp_path)
+    score_l4_snapshot(root, ["fixture"])
+    path = root / "eval/repeat-1-arm-b/evaluate/model.run.json"
+    args = parser().parse_args(["--l4", str(root), "--out", str(tmp_path / "reports")])
+    previous = {args.out / name: (args.out / name).read_bytes() for name in generate(args)}
+
+    save(path, {"resolved_ids": ["fixture"], field: ["fixture"]})
+    with pytest.raises(ReportError, match=f"resolved_ids 与 {field} 冲突"):
+        generate(args)
+    assert {p: p.read_bytes() for p in previous} == previous
+
+    # An explicit negative verdict without the resolution is valid.
+    save(path, {"resolved_ids": [], field: ["fixture"]})
+    assert all("| 1 | 1 | 0 | 0.0% |" in text for text in generate(args).values())
 
 
 def test_l4_conflicting_resolved_and_error_ids_raise(tmp_path):

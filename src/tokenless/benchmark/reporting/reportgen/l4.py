@@ -77,6 +77,24 @@ def read_predictions(path):
     return submitted, hashlib.sha256(raw).hexdigest()
 
 
+def _negative_ids(report, field, selected, resolved):
+    values = report.get(field)
+    if values is None:
+        return set()
+    if (
+        not isinstance(values, list)
+        or not all(isinstance(iid, str) and iid for iid in values)
+        or len(set(values)) != len(values)
+    ):
+        raise ReportError(f"L4 评分报告 {field} 格式错误")
+    ids = set(values)
+    if not ids <= selected:
+        raise ReportError(f"L4 评分报告 {field} 与选定任务集不一致")
+    if not ids.isdisjoint(resolved):
+        raise ReportError(f"L4 评分报告 resolved_ids 与 {field} 冲突")
+    return ids
+
+
 def verified_score(root, repeat, arm, selected, submitted, predictions_hash):
     evaluation = root / "eval" / f"repeat-{repeat}-arm-{arm.name.split('-', 1)[1]}"
     marker = evaluation / ".eval-complete"
@@ -106,18 +124,11 @@ def verified_score(root, repeat, arm, selected, submitted, predictions_hash):
         if selected is not None and not submitted <= selected:
             raise ReportError("L4 predictions 包含选定任务集之外的任务")
         raise ReportError("L4 评分将未提交预测的任务标记为已解决")
-    error_ids = report.get("error_ids") or []
-    if (
-        not isinstance(error_ids, list)
-        or not all(isinstance(iid, str) and iid for iid in error_ids)
-        or len(set(error_ids)) != len(error_ids)
-    ):
-        raise ReportError("L4 评分报告 error_ids 格式错误")
-    if not set(error_ids) <= selected:
-        raise ReportError("L4 评分报告 error_ids 与选定任务集不一致")
-    if set(error_ids) & set(resolved):
-        raise ReportError("L4 评分报告 resolved_ids 与 error_ids 冲突")
-    if set(error_ids) & submitted:
+    # 预测指纹只能确认提交内容，不能保证评分报告中的判定一致。
+    for field in ("unresolved_ids", "empty_patch_ids"):
+        _negative_ids(report, field, selected, resolved)
+    errors = _negative_ids(report, "error_ids", selected, resolved)
+    if errors & submitted:
         return None
     return sorted(resolved)
 
