@@ -309,13 +309,13 @@ export class McpStdioClient {
     // both halves of that character into U+FFFD before JSON.parse ever runs —
     // silently corrupting Chinese text, accents and emoji in tool results.
     // setEncoding("utf8") keeps a trailing partial code point buffered until
-    // its remaining bytes arrive; the newline framing in handleData is
-    // unchanged. The decoder and partial frame belong to this worker.
-    let partialFrame = "";
+    // its remaining bytes arrive. Keep unfinished lines local to this
+    // worker so a replacement never inherits its fragments.
+    const fragments: string[] = [];
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
       if (this.proc === child) {
-        partialFrame = this.handleData(partialFrame + chunk);
+        this.handleData(chunk, fragments);
       }
     });
 
@@ -447,12 +447,17 @@ export class McpStdioClient {
     });
   }
 
-  /** Parse complete JSON-RPC frames and return the incomplete suffix. */
-  private handleData(data: string): string {
-    const lines = data.split("\n");
-    const partial = lines.pop() ?? "";
+  /** Scan only new text and join a fragmented frame once, at its newline. */
+  private handleData(chunk: string, fragments: string[]): void {
+    const lines = chunk.split("\n");
+    const tail = lines.pop() ?? "";
 
-    for (const line of lines) {
+    for (let line of lines) {
+      if (fragments.length) {
+        fragments.push(line);
+        line = fragments.join("");
+        fragments.length = 0;
+      }
       const trimmed = line.trim();
       if (!trimmed) {
         continue;
@@ -464,7 +469,7 @@ export class McpStdioClient {
         // Not a JSON-RPC message; skip (could be debug output).
       }
     }
-    return partial;
+    if (tail) fragments.push(tail);
   }
 
   private takePending(id: number): PendingCall | undefined {

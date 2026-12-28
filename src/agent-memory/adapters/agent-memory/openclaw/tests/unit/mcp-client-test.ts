@@ -506,6 +506,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     );
 
     const client = new McpStdioClient({ ...cfg, binaryPath });
+    // Count the text passed to the framer rather than timing the child.
+    // A growing partial line used to be rescanned on every data event.
+    const framer = client as unknown as { handleData(chunk: string): void };
+    const scan = context.mock.method(framer, "handleData");
     const reply = await client.callTool("memory_get_context", {});
     const lastNewline = reply.lastIndexOf("\n");
     childPid = Number(reply.slice(lastNewline + 1));
@@ -517,6 +521,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       "reply contains a U+FFFD replacement character: the pipe split a multibyte character",
     );
     assert.equal(text, expected);
+
+    const scanned = scan.mock.calls.reduce((sum, call) => sum + call.arguments[0].length, 0);
+    // Allow for initialize, the JSON-RPC envelope and the child's PID.
+    assert.ok(scanned >= expected.length && scanned <= expected.length + 1024, `scanned ${scanned} units`);
 
     await client.stop();
   });
