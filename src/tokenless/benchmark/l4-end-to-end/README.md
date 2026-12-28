@@ -547,6 +547,17 @@ host audit or `fix_disclosure.shard_coverage_by_host` in the campaign's prompt
 guidance to find the missing IDs. The all-corpus summary still describes the
 prompts with available gold patches.
 
+The file count in `gold_files_named` requires a whole path. For example,
+`src/parser.py:42`, `./src/parser.py` and `/work/src/parser.py` name
+`src/parser.py`. The audit counts `vendor/src/parser.py` only in
+`gold_files_named_by_basename_only`. A longer filename such as
+`src/parser.pyi` contributes to neither count. Path matching keeps spaces
+in names. Added-line comparisons still collapse whitespace.
+
+When combining hosts, use the same audit revision on each. If their
+`named_definition` values differ, the campaign withholds the shared
+histogram and corpus summary. Per-host shard measurements remain available.
+
 The per-instance prompt corpus lives in a separate internal `swe-runner` clone,
 not here, and `swe-runner`'s own default prompt directory
 (`src/swe_runner/prompts/`) does not exist in this monorepo. The guided arms

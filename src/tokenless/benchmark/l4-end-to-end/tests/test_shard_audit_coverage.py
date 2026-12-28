@@ -165,3 +165,87 @@ def test_gold_files_skips_unreadable_and_embedded_headers(audit: ModuleType) -> 
         ]
     )
     assert audit.gold_files(patch) == {"real.py"}
+
+
+def test_prompt_file_mentions(audit: ModuleType, tmp_path, monkeypatch, capsys) -> None:
+    cases = [
+        ("src/parser.py", "see src/parser.py:42", (1, 0)),
+        ("src/parser.py", "See src/parser.py.", (1, 0)),
+        ("src/parser.py", "src/parser.pyi src/parser.pyc src/parser.py.bak", (0, 0)),
+        ("src/parser.py", "src/not_parser.py or my-parser.py", (0, 0)),
+        ("src/parser.py", "other_src/parser.py", (0, 1)),
+        ("src/parser.py", "vendor/src/parser.py", (0, 1)),
+        ("setup.py", "tests/setup.py", (0, 1)),
+        ("src/parser.py", "parser.py and ./src/parser.py", (1, 0)),
+        ("src/parser.py", "文件src/parser.py已修改", (0, 0)),
+        ("src/parser.py", "diff\n-src/parser.py", (1, 0)),
+        ("src/parser.py", "diff\n+src/parser.py", (1, 0)),
+        ("src/parser.py", r"C:\repo\src\parser.py", (1, 0)),
+        ("docs/a b.md", "see (/tree/docs/a b.md)", (1, 0)),
+        ("lib/测试[2].py", "修改：~/repo/lib/测试[2].py。", (1, 0)),
+        ("src/parser.py", "src/parser.py", (1, 0)),
+        ("src/parser.py", "parser.py", (0, 1)),
+        ("src/parser.py", "unrelated", (0, 0)),
+        ("docs/a  b.md", "see docs/a  b.md", (1, 0)),
+        ("src/parser.py", "src/parser.py/child", (0, 0)),
+    ]
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    gold = []
+    for i, (path, prompt, _) in enumerate(cases):
+        iid = f"case-{i:02}"
+        (prompts / iid).write_text(prompt + "\nreturn  answer", encoding="utf-8")
+        patch = f"diff --git a/{path} b/{path}\n@@ -0,0 +1 @@\n+return answer\n"
+        gold.append({"instance_id": iid, "patch": patch})
+
+    shard = tmp_path / "instances"
+    shard.write_text("\n".join(row["instance_id"] for row in gold))
+    datasets = ModuleType("datasets")
+    monkeypatch.setattr(
+        datasets, "load_dataset", lambda name, split: gold, raising=False
+    )
+    monkeypatch.setitem(sys.modules, "datasets", datasets)
+    monkeypatch.setattr(
+        sys, "argv", [str(SCRIPT), "--prompts", str(prompts), "--instances", str(shard)]
+    )
+    audit.main()
+    doc = json.loads(capsys.readouterr().out)
+    assert len(doc["instances"]) == len(cases)
+    for row, sample, (_, prompt, expected) in zip(doc["instances"], gold, cases):
+        assert row["instance_id"] == sample["instance_id"]
+        counts = row["gold_files_named"], row["gold_files_named_by_basename_only"]
+        assert counts == expected, prompt
+        assert row["gold_added_lines_in_prompt"] == 1
+    assert doc["summary"]["measured_shard"]["names_any_gold_file"] == sum(
+        expected[0] for _, _, expected in cases
+    )
+
+
+def test_prompt_guidance_requires_matching_path_rules(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    from analyze_runs import prompt_guidance
+
+    hosts = {"east": "east", "west": "west"}
+    for host in hosts:
+        (tmp_path / host).mkdir()
+
+    def save(host, rule):
+        doc = {
+            "summary": {"named_definition": rule},
+            "instances": [{"instance_id": "demo", "gold_files_named": 1}],
+        }
+        (tmp_path / host / "prompt_disclosure_audit.json").write_text(json.dumps(doc))
+
+    save("east", "substring")
+    save("west", "whole path")
+    report = prompt_guidance(str(tmp_path), hosts)
+    assert report["named_source_files"]["consistent_across_hosts"] is False
+    assert report["named_source_files"]["prompts_by_files_named"] is None
+    assert report["fix_disclosure"]["all_corpus"] is None
+
+    save("east", "whole path")
+    named = prompt_guidance(str(tmp_path), hosts)["named_source_files"]
+    assert named["consistent_across_hosts"] is True
+    assert named["prompts_by_files_named"]["1"] == 1

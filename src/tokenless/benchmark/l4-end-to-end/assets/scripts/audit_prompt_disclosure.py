@@ -100,6 +100,31 @@ def gold_files(patch):
     return files
 
 
+def named_files(prompt: str, files: set[str]) -> tuple[int, int]:
+    """Count whole paths first and report basename-only hits separately.
+
+    Accept ./ and rooted checkout prefixes, but keep vendor/src/x.py
+    distinct from src/x.py. Match literal names (including spaces) without
+    splitting the prompt. Adjacent Unicode word characters belong to a name.
+    """
+    # Allow a diff marker before a name and punctuation after it. A dot that
+    # continues the name (e.g. .bak) is different from a sentence-final dot.
+    start = r"(?<![\w.+~/\\-])[+-]?"
+    checkout = r"(?:\.[/\\]|(?:[A-Za-z]:|~)?[/\\](?:[^\s/\\]+[/\\])*)?"
+    end = r"(?![\w+~/\\-]|\.[\w+~-])"
+    full = short = 0
+    for path in files:
+        basename = path.rsplit("/", 1)[-1]
+        if basename not in prompt:
+            continue
+        literal = re.escape(path).replace("/", r"[/\\]")
+        if re.search(start + checkout + literal + end, prompt):
+            full += 1
+        elif re.search(r"(?<![\w.+~-])[+-]?" + re.escape(basename) + end, prompt):
+            short += 1
+    return full, short
+
+
 def bucket(ratios):
     """Distribute hit ratios into fixed disclosure bands for the summary table."""
     b = {"0%": 0, "1-25%": 0, "25-50%": 0, "50-75%": 0, "75-100%": 0}
@@ -167,20 +192,12 @@ def main():
         pf = os.path.join(args.prompts, iid)
         if not os.path.isfile(pf) or iid not in gold:
             continue
-        norm = re.sub(r"\s+", " ", _read(pf))
+        prompt = _read(pf)
+        norm = re.sub(r"\s+", " ", prompt)
         adds = added_lines(gold[iid])
         hit = sum(1 for a in adds if a in norm)
         files = gold_files(gold[iid])
-        # Count a full-path match and a basename-only match separately. A common
-        # basename (__init__.py, setup.py, conftest.py, test_*.py) appears in
-        # almost any prompt, so folding basename hits into the headline count
-        # systematically overstates disclosure. gold_files_named is therefore the
-        # strict full-path count; looser basename-only hits are reported beside
-        # it rather than inflating it.
-        named_by_path = sum(1 for f in files if f in norm)
-        named_by_basename = sum(
-            1 for f in files if f not in norm and os.path.basename(f) in norm
-        )
+        named_by_path, named_by_basename = named_files(prompt, files)
         rows.append({
             "instance_id": iid,
             "in_shard": iid in sel,
@@ -213,7 +230,8 @@ def main():
         # counted either a full path or a basename hit. Common basenames produce
         # false positives, so the strict headline uses full paths only and keeps
         # basename-only hits in a separate per-instance field.
-        "named_definition": "full gold path only; basename-only hits reported separately",
+        "named_definition": "whole gold path with optional checkout root, "
+        "basename-only hits reported separately",
     }
     payload = json.dumps({"summary": summary, "instances": rows}, ensure_ascii=False)
     if args.out == "-":

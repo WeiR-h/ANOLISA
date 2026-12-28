@@ -478,7 +478,13 @@ def prompt_guidance(runs, hosts_map):
         complete = set(audits) == set(hosts_map)
         methods = {doc.get("summary", {}).get("method") for doc in audits.values()}
         methods.discard(None)
-        if len(methods) > 1:
+        # Equal totals can hide incompatible rules for counting path mentions.
+        first = next(iter(audits.values()))
+        definition = first.get("summary", {}).get("named_definition")
+        if len(methods) > 1 or any(
+            doc.get("summary", {}).get("named_definition") != definition
+            for doc in audits.values()
+        ):
             consistent = False
 
         counts = {host: len(doc.get("instances", [])) for host, doc in audits.items()}
@@ -496,7 +502,6 @@ def prompt_guidance(runs, hosts_map):
             if corpus_files[host] != counts[host]
         }
         size_mismatch = bool(mismatches) if comparable_hosts else None
-        first = next(iter(audits.values()))
         disclosure = {
             "audited": True,
             "campaign_hosts_complete": complete,
@@ -537,7 +542,7 @@ def prompt_guidance(runs, hosts_map):
                 "consistent_across_hosts": consistent,
                 "source": "derived from prompt_disclosure_audit.json files that "
                 "agree across every host",
-                "definition": first.get("summary", {}).get("named_definition"),
+                "definition": definition,
                 "corpus_prompts": len(first.get("instances", [])),
                 "prompts_by_files_named": hist,
                 "corpus_size_mismatch": size_mismatch,
