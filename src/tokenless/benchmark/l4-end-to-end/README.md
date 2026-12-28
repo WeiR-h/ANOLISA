@@ -125,8 +125,10 @@ For each host, repeat, and arm they read, the run and reproducibility
 analyzers count equivalent result copies once. They accept legacy files
 directly under `run/results/` and nested summaries whose paths match
 their instance IDs. For example, `team/case` is stored in
-`run/results/team/case.json`. Nested JSON that cannot be decoded or
-whose ID does not match its path is ignored, as in SWE resume.
+`run/results/team/case.json`. Both analyzers warn on stderr and skip
+nested files they cannot decode as UTF-8 JSON. Check the reported
+paths for incomplete results before interpreting sample counts.
+Nested files without a matching instance ID are silently ignored.
 
 A missing `run/results/` directory counts as empty. If an analyzer
 cannot scan a directory or read a JSON file, it leaves the previous
@@ -139,8 +141,8 @@ values must agree in type as well as value.
 For example, a return code of `0` conflicts with `false` or `0.0` because
 the run analyzer uses the string form of the code to select pairs.
 The reproducibility analyzer skips ineligible cells before reading their
-results. If copies disagree, the analyzer reports both paths and the
-first differing top-level field in sorted order. It leaves any existing
+results. If copies disagree, both analyzers report both paths and the
+first differing top-level field in sorted order. They leave any existing
 report untouched. Keep both files for inspection and move the extra
 copy out of `run/results/` before rerunning.
 

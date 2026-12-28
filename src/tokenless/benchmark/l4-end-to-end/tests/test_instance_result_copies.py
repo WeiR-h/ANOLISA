@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-
 SCRIPTS = Path(__file__).resolve().parents[1] / "assets" / "scripts"
 
 
@@ -26,9 +25,10 @@ def write_json(path: Path, doc: dict) -> None:
         ("analyze_reproducibility", ["--repeats", "1,2"]),
     ],
 )
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
 @pytest.mark.parametrize("iid", ["case-1", "team/project/case-1"])
 def test_conflicting_result_copies_preserve_previous_report(
-    tmp_path: Path, script: str, selection: list[str], iid: str
+    tmp_path: Path, script: str, selection: list[str], iid: str, encoding: str
 ) -> None:
     runs = tmp_path / "runs[restored]"
     host = runs / "host1"
@@ -66,7 +66,6 @@ def test_conflicting_result_copies_preserve_previous_report(
             # A nested copy at an unrelated path is not a saved instance.
             write_json(results / "backup/case.json", {**completed, "success": False})
             write_json(results / "backup/old.json", {**completed, "instance_id": "old"})
-            (results / "backup/partial.json").write_text("{", encoding="utf-8")
         write_json(
             repeat / "arm-b/run/openclaw-tokenless-evidence/case.json",
             {"strong": True},
@@ -89,6 +88,7 @@ def test_conflicting_result_copies_preserve_previous_report(
         command, capture_output=True, text=True, encoding="utf-8", timeout=15
     )
     assert clean.returncode == 0, clean.stderr
+    assert "skipping invalid nested L4 result" not in clean.stderr
     previous = output.read_bytes()
     report = json.loads(previous)
     if script == "analyze_runs":
@@ -98,11 +98,18 @@ def test_conflicting_result_copies_preserve_previous_report(
         assert report["by_arm"]["a"]["instances_compared"] == 1
         assert report["by_arm"]["a"]["verdict_flips"] == 0
 
-    copy.write_text(json.dumps(completed, indent=2, sort_keys=True), encoding="utf-8")
+    partial = copy.parent / "backup/partial.json"
+    partial.write_bytes(b"{")
+    undecodable = copy.parent / "backup/invalid.json"
+    undecodable.write_bytes(b"\xff")
+    copy.write_text(json.dumps(completed, indent=2, sort_keys=True), encoding=encoding)
     repeated = subprocess.run(
         command, capture_output=True, text=True, encoding="utf-8", timeout=15
     )
     assert repeated.returncode == 0, repeated.stderr
+    for path in (partial, undecodable):
+        assert repeated.stderr.count(f"skipping invalid nested L4 result {path}") == 1
+    assert repeated.stderr.count("skipping invalid nested L4 result") == 2
     assert output.read_bytes() == previous
 
     for change in [
@@ -113,7 +120,7 @@ def test_conflicting_result_copies_preserve_previous_report(
         {"extra": None},
         {"duration_seconds": 1.0},
     ]:
-        write_json(copy, {**completed, **change})
+        copy.write_text(json.dumps({**completed, **change}), encoding=encoding)
         failed = subprocess.run(
             command, capture_output=True, text=True, encoding="utf-8", timeout=15
         )

@@ -7,6 +7,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,15 @@ def iter_instance_results(
             with path.open(encoding="utf-8-sig") as source:
                 document = json.load(source)
         except (OSError, ValueError) as error:
-            if not strict or (nested and isinstance(error, ValueError)):
+            if not strict:
+                continue
+            if nested and isinstance(error, ValueError):
+                # The run analyzer reads the same arm for several metrics.
+                # The default warning filter reports each bad file once.
+                warnings.warn(
+                    f"skipping invalid nested L4 result {path}: {error}",
+                    stacklevel=2,
+                )
                 continue
             raise SystemExit(f"cannot read L4 result {path}: {error}") from error
 
