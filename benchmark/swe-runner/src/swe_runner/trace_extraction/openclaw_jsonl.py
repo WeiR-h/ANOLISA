@@ -668,6 +668,15 @@ def _matches_scope(command: str, pattern: str, quoted: str) -> bool:
     def matches() -> bool:
         if re.match(r"\s*(?:echo|printf)(?:\s|$)", current):
             return False
+        # A lookup names its operands without running them. Skip only
+        # this segment, leaving substitutions and later commands intact.
+        # Plain command and command -p still execute their operands.
+        if re.match(
+            r"\s*(?:(?:if|elif|while|until|then|else|do|!)\s+)*"
+            r"(?:type|(?:\S*/)?which|command(?:\s+-p+)*\s+-p*[vV][pvV]*)(?:\s|$)",
+            current,
+        ):
+            return False
         shell = re.match(r"\s*(?:[^\s]*/)?(?:sh|bash|dash|zsh|ksh)\s+(?:-\w+\s+)*?-[a-zA-Z]*c[a-zA-Z]*\s+", current)
         if shell:
             try:

@@ -1287,13 +1287,39 @@ def test_blank_issue_id_uses_agent_instead_of_next_prompt_field(tmp_path, newlin
     ],
 )
 def test_exec_metrics_exclude_printed_examples(tmp_path: Path, command: str, expected: tuple[int, ...]) -> None:
+    _assert_exec_metrics(tmp_path, command, expected, include_steps=True)
+
+
+@pytest.mark.parametrize("include_steps", [True, False], ids=["full", "lightweight"])
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("command -V pytest && which rg && type git diff", (0, 0, 0)),
+        ("command -v pytest && rg TODO", (0, 0, 1)),
+        ("type -a pytest; git diff --stat", (0, 1, 0)),
+        ("which grep | cat; python -m pytest", (1, 0, 0)),
+        ("if command -v rg; then git diff; fi", (0, 1, 0)),
+        ("bash -c 'command -p -V pytest; /usr/bin/which rg'", (0, 0, 0)),
+        ('command -pv pytest "$(git diff)"', (0, 1, 0)),
+        ("command pytest -q && command -p git diff && command -- rg TODO", (1, 1, 1)),
+    ],
+)
+def test_exec_metrics_distinguish_command_lookups(
+    tmp_path: Path, command: str, expected: tuple[int, ...], include_steps: bool
+) -> None:
+    _assert_exec_metrics(tmp_path, command, expected, include_steps=include_steps)
+
+
+def _assert_exec_metrics(
+    tmp_path: Path, command: str, expected: tuple[int, ...], *, include_steps: bool
+) -> None:
     from swe_runner.trace_extraction.openclaw_jsonl import reconstruct_openclaw_jsonl_session
 
     path = tmp_path / "case.jsonl"
     call = {"type": "toolCall", "name": "exec", "arguments": {"command": command}}
     message = {"role": "assistant", "content": [call], "usage": {"input": 1}}
     path.write_text(json.dumps({"type": "message", "message": message}), encoding="utf-8")
-    trace = reconstruct_openclaw_jsonl_session(path)
+    trace = reconstruct_openclaw_jsonl_session(path, include_steps=include_steps)
     assert trace is not None
     assert trace["exec_command_count"] == 1
     assert (trace["pytest_command_count"], trace["git_diff_command_count"], trace["search_command_count"]) == expected
