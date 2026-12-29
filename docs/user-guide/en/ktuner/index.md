@@ -162,11 +162,15 @@ The report's `system` object describes the machine itself: `kernel`,
 `cpu_model`, the `disks` inventory (one entry per disk, carrying the fields
 the disk rules gate on — `hidden`, `holders`, `available_schedulers`) and
 the `network` inventory (`name`/`speed_mbps` per interface, where
-`speed_mbps: 0` means the speed is unknown, not zero). `cpu_cores` and
-`memory_gb` are the effective values the rules scale by, clamped to the
-cgroup limits binding the process; `cpu_cores_host` and `memory_gb_host` are
-the host's own readings — equal unless a limit binds, and larger when one
-does.
+`speed_mbps: 0` means the speed is unknown, not zero).
+
+The rules use `cpu_cores` and `memory_gb` after applying cgroup limits.
+The CPU count also respects the calling thread's affinity when Linux
+reports it. If CPUs 0 and 7 are available, `taskset -c 0,7 ktuner check`
+counts at most two CPUs. Pinning only KTuner narrows its view. To size
+recommendations for a workload, run KTuner with that workload's affinity.
+`cpu_cores_host` and `memory_gb_host` keep the host readings.
+
 `ktuner why <param>…` explains one or several parameters. A single parameter keeps
 its flat body: a recommendation with the fields `check` publishes for it (`skip_reason`
 when no write path would take it), or `{"param": …, "current": …, "status": "optimal"}`

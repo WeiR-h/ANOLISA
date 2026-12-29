@@ -166,10 +166,16 @@ nine collected fields — including the three the disk rules gate on
 (`hidden`, `holders`, `available_schedulers`), so a suggestion those rules
 did not make can be explained from the report alone — and `network`, one
 `name`/`speed_mbps` pair per interface, where `speed_mbps: 0` means the
-speed is unknown, not zero. `cpu_cores` and `memory_gb` are the effective
-values the rules scale by, clamped to the cgroup limits that bind the
-process; `cpu_cores_host` and `memory_gb_host` are the host's own readings —
-equal unless a limit binds, and the larger number when one does. This page's
+speed is unknown, not zero.
+
+The rules use `cpu_cores` and `memory_gb` after applying cgroup limits.
+The CPU count also respects the calling thread's affinity when Linux
+reports it. If CPUs 0 and 7 are available, `taskset -c 0,7 ktuner check`
+counts at most two CPUs. Pinning only KTuner narrows its view. To size
+recommendations for a workload, run KTuner with that workload's affinity.
+`cpu_cores_host` and `memory_gb_host` keep the host readings.
+
+This page's
 examples truncate `disks` and `network`; a real report lists every disk and
 interface it read.
 

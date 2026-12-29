@@ -276,10 +276,9 @@ fn cmd_check(
 /// carried in that case, so the key keeps its type; the rules see the missing
 /// reading and do not advise on it.
 ///
-/// `cpu_cores` and `memory_gb` are the effective values the rules scale by,
-/// clamped to the cgroup limits that bind the process; `cpu_cores_host` and
-/// `memory_gb_host` are the host's own readings, so a report tells whether
-/// and from what those values were clamped.
+/// Rules scale by `cpu_cores` and `memory_gb` after applying the cgroup
+/// limits and the calling thread's CPU affinity. `cpu_cores_host` and
+/// `memory_gb_host` retain the host readings.
 fn system_json(info: &detect::SystemInfo) -> serde_json::Value {
     let disks: Vec<serde_json::Value> = info
         .disks
@@ -5076,7 +5075,7 @@ mod tests {
         assert_eq!(system["os_distro"], json!(info.os_distro.as_str()));
         assert_eq!(system["cpu_model"], json!(info.cpu_model.as_str()));
         // The host readings are the un-clamped pair: at or above the values
-        // the rules scale by, equal exactly when no cgroup limit binds.
+        // the rules scale by after cgroup and affinity limits.
         assert!(info.cpu_cores_host >= info.cpu_cores);
         assert!(info.memory_gb_host >= info.memory_total_gb);
 
