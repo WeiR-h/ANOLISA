@@ -77,7 +77,9 @@ def compatible_report(task_id: str, trial: dict, report: dict | None) -> dict | 
         return None
     passed = trial.get("passed")
     status = report.get("status")
-    if (passed is True and status == "fail") or (passed is False and status == "succ"):
+    # A passing retry can share its trace name with an old error or
+    # a legacy diagnosis that has no status.
+    if (passed is True and status != "succ") or (passed is False and status == "succ"):
         return None
     # A regrade can change the reason for a failure without changing the
     # verdict or even the total. Error reports carry a placeholder score.

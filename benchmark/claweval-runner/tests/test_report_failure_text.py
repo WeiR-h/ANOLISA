@@ -212,6 +212,29 @@ class ReportFailureTextTests(unittest.TestCase):
                     self.assertNotIn("failure_reason", trial)
                     self.assertEqual(result["failure_distribution"], {})
 
+    def test_passed_retry_drops_only_its_stale_diagnosis(self) -> None:
+        data = deepcopy(DATA)
+        retry = "T001_example_retry.jsonl"
+        data[0]["trials"].append({"trace": retry, "passed": True})
+        for stale in (
+            {"status": "error", "failure_reason": [{"message": "Missing grade"}]},
+            {"failure_classification": {"category": "tool_error", "key_reason_zh": "timeout"}},
+        ):
+            with self.subTest(report=stale):
+                reports = {TRACE: failure_report(), retry: {"trace_file": retry, **stale}}
+                for builder in (self.summarize.build_table, self.analyze.build_summary_table):
+                    header, failed, passed = builder(data, reports)
+                    column = header.index("Failure Reason")
+                    self.assertEqual(failed[column], f"tool_error | {REASON}")
+                    self.assertEqual(passed[column], "N/A")
+
+                result = self.analyze.build_structured_data(data, reports, "example")
+                trial = result["tasks"][0]["trials"][1]
+                self.assertTrue(trial["passed"])
+                self.assertNotIn("failure_reason", trial)
+                self.assertNotIn("failure_category", trial)
+                self.assertEqual(result["failure_distribution"], {"tool_error": 1})
+
     def test_mixed_results_preserve_only_the_failed_trial_error(self) -> None:
         data = [
             {
