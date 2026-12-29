@@ -17,9 +17,17 @@ usage() {
 
 stop_active_dump() {
     if [ -n "$dump_pid" ]; then
-        # Send TERM (not INT, which POSIX ignores for backgrounded commands)
-        # and reap mysqldump before removing the staged file.
-        kill -TERM "$dump_pid" 2>/dev/null || true
+        local attempt
+        # A wrapper can exit on TERM while a child still holds the dump
+        # open. Give the entire job a grace period before reaping its leader.
+        kill -TERM -- "-$dump_pid" 2>/dev/null || true
+        for ((attempt = 0; attempt < 20; attempt++)); do
+            kill -0 -- "-$dump_pid" 2>/dev/null || break
+            sleep 0.05
+        done
+        if kill -0 -- "-$dump_pid" 2>/dev/null; then
+            kill -KILL -- "-$dump_pid" 2>/dev/null || true
+        fi
         wait "$dump_pid" 2>/dev/null || true
         dump_pid=""
     fi
@@ -102,10 +110,12 @@ output="./dump_${day}_${db}_${mode}_${tmp##*.}.sql"
 
 build_dump_args
 
-# Run mysqldump asynchronously under wait so HUP/INT/TERM traps fire
-# immediately instead of waiting for a long dump to finish.
-mysqldump "${dump_args[@]}" > "$tmp" &
+# Enable Bash job control just for launch so the dump has its own
+# process group. Keep the non-interactive stdin of a background job.
+set -m
+mysqldump "${dump_args[@]}" </dev/null > "$tmp" &
 dump_pid=$!
+set +m
 dump_rc=0
 wait "$dump_pid" || dump_rc=$?
 dump_pid=""

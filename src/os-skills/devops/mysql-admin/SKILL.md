@@ -451,9 +451,11 @@ The helper runs `mysqldump --single-transaction --routines --triggers --events`.
 It adds `--set-gtid-purged=ON` for `gtid` or
 `--source-data=2 --set-gtid-purged=OFF` for `filepos`. It enables comments
 and the dump date for the checklist's footer check. Only a successful
-export with that footer is published; on `HUP`/`INT`/`TERM` it stops and
-waits for `mysqldump`, removes the staged temporary file, publishes nothing,
-and exits with `129`/`130`/`143`. Record the printed path, which includes
+export with that footer is published. On `HUP`/`INT`/`TERM` the helper sends
+`TERM` to the dump's process group. After about one second it sends `KILL`
+to any remaining members. It waits for `mysqldump`, removes the staged
+file, publishes nothing, and exits with `129`/`130`/`143`.
+Record the printed path, which includes
 the date, database, mode and a unique suffix. The destination must support
 hard links.
 

@@ -126,6 +126,35 @@ class MysqlDumpSignalCleanupTests(unittest.TestCase):
                 self.assertEqual(list(out_dir.iterdir()), [existing])
                 self.assertEqual(existing.read_bytes(), b"known good")
 
+    def test_interrupt_bounds_cleanup_even_if_a_dump_process_ignores_term(self) -> None:
+        # A surviving process keeps the stderr pipe open after its parent
+        # exits. Give the stub a finite lifetime even on a broken helper.
+        stubborn = 'trap "" TERM\n: > "$READY_FILE"\nexec sleep 8\n'
+        for child in (False, True):
+            with self.subTest(child=child), tempfile.TemporaryDirectory() as tmpdir:
+                root, out_dir = Path(tmpdir), Path(tmpdir) / "dumps"
+                out_dir.mkdir()
+                prior = out_dir / "existing.sql"
+                prior.write_bytes(b"known good")
+                body = 'echo "-- Dump completed on 2026-01-01 00:00:00"\n'
+                if child:
+                    body += 'trap "exit 143" TERM\n(\n' + stubborn + ') &\nwait\n'
+                else:
+                    body += stubborn
+                proc, paths = self._start_dump(root, out_dir, "gtid", "sales", dump_body=body)
+                try:
+                    self.assertTrue(_wait_for(paths["ready"], proc))
+                    proc.terminate()
+                    stdout, stderr = proc.communicate(timeout=5)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 143, stdout + stderr)
+                self.assertEqual(stdout, "")
+                self.assertEqual(list(out_dir.iterdir()), [prior])
+                self.assertEqual(prior.read_bytes(), b"known good")
+
     def test_duplicate_signal_waits_for_mysqldump_before_removing_staged_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root, out_dir = Path(tmpdir), Path(tmpdir) / "dumps"
