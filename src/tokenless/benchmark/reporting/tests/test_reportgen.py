@@ -1937,6 +1937,23 @@ def test_aliases_do_not_inflate_paired_sample_count():
     assert cells[0][columns.index("差值95%估计范围")].startswith("样本不足")
 
 
+@pytest.mark.parametrize("comparison", [False, True])
+def test_findings_skip_latency_distribution_but_keep_row_timings(comparison):
+    from reportgen import statistics
+
+    rows = alias_rows("tokenless", "default")
+    rows[2].input_hash = digest("another input")
+    with patch.object(statistics, "describe", wraps=statistics.describe) as describe:
+        text = report(rows, comparison=comparison)
+
+    # Two independent inputs, even though all three timing rows remain visible.
+    describe.assert_called_once_with([rows[0].rate, rows[2].rate])
+    for timing in (1, 2, 3):
+        assert f"| {timing:.3f} ms |" in text
+    # Direct callers still get the distribution of the per-input medians.
+    assert summary(rows)["latency_ms"]["median"] == 2.25
+
+
 def test_paired_totals_skip_per_side_summaries(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [
         Row(

@@ -303,7 +303,7 @@ def findings(rows):
                 f"- {PRODUCTS[side]}：只有运行与官方任务评分记录；压缩生效、模型信息保持率与费用收益仍未认证。不能从产出补丁或处理日志推断优势。"
             )
             continue
-        facts = summary(items)
+        facts = summary(items, include_latency=False)
         measured = facts["measured"]
         success = facts["saving_rows"]
         rates = facts["rates"] or {}

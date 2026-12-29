@@ -51,17 +51,23 @@ def independent(rows):
     return measured
 
 
-def summary(rows):
+def summary(rows, *, include_latency=True):
+    """Summarize savings and, unless omitted, per-input median latencies."""
     # 相同输入出现不同输出时，不选其中一个假装稳定，也不把两者都加入收益平均。
     measured = independent(rows)
     before = sum(row.before for row in measured)
     after = sum(row.after for row in measured)
-    return {
+    savings = {
         "all_rows": len(rows),
         "measured": len(measured),
         "saving_rows": sum(row.after < row.before for row in measured),
         "weighted": 1 - after / before if before else None,
         "rates": describe([row.rate for row in measured]),
+    }
+    if not include_latency:
+        return savings
+    return {
+        **savings,
         "latency_ms": describe(
             [statistics.median(row.latency_ms) for row in measured if row.latency_ms]
         ),
