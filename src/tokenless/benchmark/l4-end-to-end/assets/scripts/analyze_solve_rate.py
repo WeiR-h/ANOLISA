@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import argparse
 import collections
-import glob
 import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from datetime import datetime
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 L4 = os.path.normpath(os.path.join(HERE, "..", ".."))
@@ -49,13 +50,58 @@ def valid_end_time(value: object) -> bool:
     return True
 
 
+def _collected_paths(root, *, reports, sibling=False):
+    """Surface scan errors instead of pooling only the shards glob could read."""
+    root = Path(root)
+    start = root / "out" if sibling else root
+    pending = [start]
+    while pending:
+        directory = pending.pop()
+        relative = directory.relative_to(root)
+        if relative.match("out/repeat-*/arm-*"):
+            if not reports:
+                yield str(directory)
+            continue  # Evidence below an arm is read by name.
+        evaluate = relative.match("repeat-*-arm-*/evaluate")
+        if evaluate and not reports:
+            continue
+        try:
+            try:
+                entries = os.scandir(directory)
+            except FileNotFoundError:
+                if directory == start:
+                    return  # The optional tree has not been created yet.
+                raise
+            with entries:
+                for entry in entries:
+                    if entry.name.startswith(".") or entry.name == "logs":
+                        continue
+                    if evaluate:
+                        if entry.name.endswith(".json"):
+                            yield entry.path
+                    elif entry.is_dir():
+                        pending.append(Path(entry.path))
+        except OSError as exc:
+            raise SystemExit(f"cannot scan L4 collection {directory}: {exc}") from None
+
+
+def _evidence_file(path):
+    """Absent evidence and an inaccessible parent have different score semantics."""
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise SystemExit(f"cannot inspect L4 evidence {path}: {exc}") from None
+
+
 def selected_tasks(run_dir):
     finished = None
     for path in (
         os.path.join(os.path.dirname(run_dir), "selection.json"),
         os.path.join(run_dir, "run_metadata.json"),
     ):
-        if os.path.isfile(path):
+        if _evidence_file(path):
             with open(path, encoding="utf-8") as selection_file:
                 evidence = json.load(selection_file)
             if finished is None:
@@ -78,7 +124,7 @@ def selected_tasks(run_dir):
 
 def submitted_task_ids(run_dir):
     preds_path = os.path.join(run_dir, "preds.json")
-    if not os.path.isfile(preds_path):
+    if not _evidence_file(preds_path):
         return None
     try:
         with open(preds_path, encoding="utf-8") as predictions:
@@ -110,24 +156,19 @@ def submitted_task_ids(run_dir):
 
 def unscored_cells(evals, runs, seen_runs):
     """保留没有评分报告的选定任务；尚未完成的尝试不能发布解决率。"""
-    roots = {runs or evals}
+    root = runs or evals
+    arms = set(_collected_paths(root, reports=False))
     if runs is None and os.path.basename(os.path.normpath(evals)) == "eval":
-        roots.add(os.path.dirname(os.path.normpath(evals)))
-    arms = set()
-    for root in roots:
-        arms.update(
-            glob.glob(
-                f"{glob.escape(root)}/**/out/repeat-*/arm-*",
-                recursive=True,
-            )
-        )
+        # Only its adjacent out/ belongs to this host. Do not scan siblings.
+        host = os.path.dirname(os.path.normpath(evals))
+        arms.update(_collected_paths(host or os.curdir, reports=False, sibling=True))
     for arm_dir in sorted(arms):
         run_dir = os.path.join(arm_dir, "run")
         if os.path.abspath(run_dir) in seen_runs:
             continue
         if not (
-            os.path.isfile(os.path.join(arm_dir, "selection.json"))
-            or os.path.isfile(os.path.join(run_dir, "run_metadata.json"))
+            _evidence_file(os.path.join(arm_dir, "selection.json"))
+            or _evidence_file(os.path.join(run_dir, "run_metadata.json"))
         ):
             continue
         match = re.fullmatch(
@@ -141,7 +182,7 @@ def unscored_cells(evals, runs, seen_runs):
             raise SystemExit(f"selected task denominator is missing: {arm_dir}")
         preds_path = os.path.join(run_dir, "preds.json")
         submitted = 0
-        if os.path.isfile(preds_path):
+        if _evidence_file(preds_path):
             with open(preds_path, encoding="utf-8") as predictions:
                 try:
                     preds = json.load(predictions)
@@ -188,12 +229,7 @@ def load_reports(evals: str, runs: str | None = None, allow_legacy: bool = False
     """
     out = []
     seen_runs = set()
-    for path in sorted(
-        glob.glob(
-            f"{glob.escape(evals)}/**/repeat-*-arm-*/evaluate/*.json",
-            recursive=True,
-        )
-    ):
+    for path in sorted(_collected_paths(evals, reports=True)):
         if f"{os.sep}logs{os.sep}" in path:
             continue
         cell_root = os.path.dirname(os.path.dirname(path))
@@ -225,7 +261,7 @@ def load_reports(evals: str, runs: str | None = None, allow_legacy: bool = False
             if not os.path.basename(path).endswith(f".{completed[1]}.json"):
                 continue
             preds_path = os.path.join(run_dir, "preds.json")
-            if os.path.isfile(preds_path):
+            if _evidence_file(preds_path):
                 with open(preds_path, "rb") as predictions:
                     digest = hashlib.sha256(predictions.read()).hexdigest()
                 if digest != completed[0]:

@@ -359,3 +359,41 @@ def test_z_end_time_completes_metadata_only_shard(tmp_path: Path, ended_at: str)
     cell = solve_rate_cells(tmp_path, str(tmp_path))["repeat1-arma"]
     assert cell["evaluation_complete"]
     assert cell["solve_rate_pct"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("denied", "operation"),
+    [
+        ("host2/out", "scandir"),
+        ("host2/out/repeat-1/arm-a/run/preds.json", "stat"),
+        ("host1/eval/repeat-1-arm-a/evaluate", "scandir"),
+    ],
+)
+def test_incomplete_scan_preserves_solve_rate(tmp_path, monkeypatch, denied, operation):
+    import os
+
+    seed_run_tree(tmp_path, tmp_path, "current")
+    arm = tmp_path / "host2/out/repeat-1/arm-a"
+    write_json(arm / "selection.json", {"instance_ids": ["waiting"], "attempt_complete": True})
+    write_json(arm / "run/preds.json", [{"instance_id": "waiting", "model_patch": "patch"}])
+    cells = solve_rate_cells(tmp_path, str(tmp_path))
+    assert cells["repeat1-arma"]["selected"] == 3
+    assert cells["repeat1-arma"]["solve_rate_pct"] is None
+    output = tmp_path / "reports/solve_rate.json"
+    previous = output.read_bytes()
+    target = tmp_path / denied
+    original = getattr(os, operation)
+
+    def refuse(path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == target:
+            raise PermissionError("collection offline")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "argv", [str(SOLVE_RATE), "--evals", str(tmp_path), "--out", str(output)])
+        patch.setattr(os, operation, refuse)
+        with pytest.raises(SystemExit) as stopped:
+            runpy.run_path(str(SOLVE_RATE), run_name="__main__")
+    assert str(target) in str(stopped.value)
+    assert "collection offline" in str(stopped.value)
+    assert output.read_bytes() == previous

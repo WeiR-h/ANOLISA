@@ -547,6 +547,11 @@ preparation failures, timeouts and patch-extraction failures remain unresolved.
 The separate [L4 report generator](../reporting/README.md) rejects a score
 if any resolved task is absent from the predictions matching the marker.
 
+If a directory scan or an evidence lookup fails, restore read access and
+rerun the analyzer. It stops before replacing the report so a missing
+shard cannot inflate the pooled rate. A readable collection can still
+contain unfinished attempts or a completed arm without a prediction.
+
 Shards with only `run/run_metadata.json` stay in the pool before an evaluation
 arrives. Its `ended_at` records completion when there is no selection manifest.
 When both files exist, the selection manifest describes the current attempt.
