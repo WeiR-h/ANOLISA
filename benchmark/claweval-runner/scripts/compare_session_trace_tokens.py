@@ -445,25 +445,39 @@ def _join_worker_copies(
 
 def find_pairs(run_dir: Path):
     sess_dir = run_dir / "sessions"
+    suffix = ".session.jsonl"
     # glob() can hide scan errors. Only an absent archive directory is
     # expected when conversion saved the traces but no session copies.
     try:
         sessions = {
-            path.name.removesuffix(".session.jsonl"): path
+            path.name[: -len(suffix)]: path
             for path in sess_dir.iterdir()
-            if path.match("*.session.jsonl") and path.is_file()
+            if path.match(f"*{suffix}") and path.is_file()
         }
     except FileNotFoundError:
         sessions = {}
+    unpaired = {
+        path.name: path
+        for path in run_dir.iterdir()
+        if path.match("*.jsonl") and path.is_file()
+    }
     pairs = []
+    aliases: dict[str, list[Path]] = {}
     for stem, session in sessions.items():
-        trace = run_dir / f"{stem}.jsonl"
-        pairs.append((stem, session, trace if trace.is_file() else None))
+        name = f"{stem}.jsonl"
+        trace = unpaired.pop(name, None)
+        if trace is None and (run_dir / name).is_file():
+            # Lookup succeeded under another spelling. Only consider aliases
+            # for these hits so distinct case-sensitive trials stay distinct.
+            trace = run_dir / name
+            aliases.setdefault(name.casefold(), []).append(trace)
+        pairs.append((stem, session, trace))
     header_tasks = {}
     # Conversion writes trace_start first. Other JSONL files at the run
     # root (logs, timers) do not represent trials with a missing archive.
-    for trace in run_dir.iterdir():
-        if trace.match("*.jsonl") and trace.stem not in sessions and trace.is_file():
+    for trace in unpaired.values():
+        candidates = aliases.get(trace.name.casefold(), ())
+        if not any(trace.samefile(alias) for alias in candidates):
             # Decode errors are signalled by None. Only the first readable
             # object can identify a trace, even if a log mentions one later.
             for record in _iter_jsonl_records(trace):

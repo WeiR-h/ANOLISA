@@ -79,6 +79,47 @@ def _rows(run):
         return list(csv.DictReader(stream))
 
 
+@pytest.mark.parametrize("tokens,status", [(11, "ok"), (25, "input")])
+def test_trace_case_follows_directory_lookup(tmp_path, tokens, status):
+    run = tmp_path / "audit"
+    _session(run / "sessions/T001_ab12.session.jsonl")
+    _trace(run / "T001_AB12.jsonl", tokens)
+    rows = _rows(run)
+
+    if (run / "T001_ab12.jsonl").is_file():
+        assert [(r["trial"], r["status"]) for r in rows] == [("T001_ab12", status)]
+        assert rows[0]["trace_input"] == str(tokens)
+    else:
+        assert [(r["trial"], r["status"]) for r in rows] == [
+            ("T001_AB12", "missing_session"),
+            ("T001_ab12", "missing_trace"),
+        ]
+
+
+def test_archive_case_strips_the_matched_suffix(tmp_path):
+    run = tmp_path / "audit"
+    archive = run / "sessions/T001_ab12.SESSION.JSONL"
+    _session(archive)
+    _trace(run / "T001_ab12.jsonl")
+    (row,) = _rows(run)
+    assert row["trial"] == "T001_ab12"
+    assert row["status"] == ("ok" if archive.match("*.session.jsonl") else "missing_session")
+
+
+def test_exact_trace_preserves_distinct_case_variant(tmp_path):
+    run = tmp_path / "audit"
+    _session(run / "sessions/T001_ab12.session.jsonl")
+    _trace(run / "T001_ab12.jsonl")
+    other = run / "T001_AB12.jsonl"
+    if other.exists():
+        pytest.skip("requires a case-sensitive directory")
+    _trace(other, 25)
+    assert [(r["trial"], r["status"]) for r in _rows(run)] == [
+        ("T001_AB12", "missing_session"),
+        ("T001_ab12", "ok"),
+    ]
+
+
 @pytest.mark.parametrize("retry_tokens,expected", [(11, "ok"), (25, "input")])
 def test_worker_archive_survives_failed_second_copy(
     tmp_path, monkeypatch, retry_tokens, expected
