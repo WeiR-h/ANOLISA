@@ -195,6 +195,24 @@ struct CategoryData {
     headroom: SideSeries,
 }
 
+// Check once before aggregation. Code has no paired gap, but task
+// replay uses its measurements just like those of symmetric categories.
+#[cfg(debug_assertions)]
+fn assert_unique_measurements(data: &CategoryData) {
+    for (side, series) in [("tokenless", &data.tokenless), ("headroom", &data.headroom)] {
+        let mut keys = HashSet::new();
+        for m in &series.measures {
+            debug_assert!(
+                keys.insert((m.sample_id.as_str(), m.rep)),
+                "duplicate sample ID and repetition: {} {side} {:?} rep {}",
+                data.category,
+                m.sample_id,
+                m.rep
+            );
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let opts = parse_args(std::env::args().skip(1))?;
     let l2_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
@@ -270,6 +288,8 @@ fn main() -> Result<()> {
                 &mut degradations,
             )?
         };
+        #[cfg(debug_assertions)]
+        assert_unique_measurements(&data);
         collected.push(data);
     }
 
@@ -846,17 +866,6 @@ fn aggregate_side(
 /// seeded bootstrap CI is reproducible. Returns `None` with fewer than two
 /// independent pairs.
 fn compression_gap(tokenless: &SideSeries, headroom: &SideSeries) -> Option<GapStats> {
-    // Asset loaders guarantee one measurement per key on each side.
-    #[cfg(debug_assertions)]
-    for side in [tokenless, headroom] {
-        let mut keys = HashSet::new();
-        debug_assert!(
-            side.measures
-                .iter()
-                .all(|m| keys.insert((m.sample_id.as_str(), m.rep))),
-            "duplicate sample ID and repetition"
-        );
-    }
     // All tokenless rows keyed by (sample, rep) — no per-side dedup here.
     let mut tl_by_rep: HashMap<(&str, usize), &Measure> = HashMap::new();
     for m in &tokenless.measures {
@@ -1158,14 +1167,36 @@ mod tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    fn repeated_measurements() -> SideSeries {
+        let mut side = SideSeries::default();
+        side.record(measure_with_payload("a", 2, 0.5, "first"), "o", "c");
+        side.record(measure_with_payload("a", 2, 0.2, "second"), "o", "c");
+        side
+    }
+
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "duplicate sample ID and repetition")]
+    #[should_panic(expected = "duplicate sample ID and repetition: json tokenless \"a\" rep 2")]
     fn pairing_rejects_duplicate_measurements() {
-        let mut side = SideSeries::default();
-        side.record(measure_with_payload("a", 0, 0.5, "first"), "o", "c");
-        side.record(measure_with_payload("a", 0, 0.2, "second"), "o", "c");
-        let _ = compression_gap(&side, &SideSeries::default());
+        assert_unique_measurements(&CategoryData {
+            category: Category::Json,
+            reps: 3,
+            tokenless: repeated_measurements(),
+            headroom: SideSeries::default(),
+        });
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "duplicate sample ID and repetition: code headroom \"a\" rep 2")]
+    fn replay_rejects_duplicate_measurements_without_a_paired_gap() {
+        assert_unique_measurements(&CategoryData {
+            category: Category::Code,
+            reps: 3,
+            tokenless: SideSeries::default(),
+            headroom: repeated_measurements(),
+        });
     }
 
     /// An intermittent one-side failure must not wipe the whole category gap.

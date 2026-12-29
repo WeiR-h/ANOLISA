@@ -53,7 +53,8 @@ fn static_sample_assets_reject_duplicate_ids() {
             if message.contains("json_api.json")
                 && message.contains("category \"json\"")
                 && message.matches("duplicate sample ID \"copied\"").count() == 1
-                && message.contains("duplicate sample ID \"another\"")),
+                && message.contains("duplicate sample ID \"another\"")
+                && message.find("\"another\"") < message.find("\"copied\"")),
         "{error}",
     );
 }
@@ -93,6 +94,7 @@ fn command_sample_ids_must_be_unique_within_each_category() {
             if message.contains("command_specs.json")
                 && message.contains("category \"command\"")
                 && message.contains("category \"grep\"")
+                && message.find("category \"command\"") < message.find("category \"grep\"")
                 && message.matches("duplicate sample ID \"same-name\"").count() == 2),
         "{error}",
     );
