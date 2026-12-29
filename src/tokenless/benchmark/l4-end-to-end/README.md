@@ -551,6 +551,9 @@ If a directory scan or an evidence lookup fails, restore read access and
 rerun the analyzer. It stops before replacing the report so a missing
 shard cannot inflate the pooled rate. A readable collection can still
 contain unfinished attempts or a completed arm without a prediction.
+If the archive uses links, restore unavailable run directories or linked
+evidence files before retrying. A broken prediction link cannot establish
+that a completed attempt produced no predictions.
 
 Shards with only `run/run_metadata.json` stay in the pool before an evaluation
 arrives. Its `ended_at` records completion when there is no selection manifest.

@@ -50,6 +50,21 @@ def valid_end_time(value: object) -> bool:
     return True
 
 
+def _collection_directory(entry):
+    # DirEntry.is_dir() reports a dangling symlink as a file, but can
+    # report a Windows junction as a directory even after its target moves.
+    directory = entry.is_dir()
+    if directory and (os.name != "nt" or os.path.isdir(entry.path)):
+        return True
+    if (directory or entry.is_symlink()) and re.fullmatch(
+        r"host[0-9]+(?:-.*)?|out|eval|repeat-[0-9]+(?:-arm-[a-z])?"
+        r"|arm-[a-z]|evaluate",
+        os.path.normcase(entry.name),
+    ):
+        raise SystemExit(f"broken L4 directory link: {entry.path}")
+    return False  # An unrelated stale backup is not a shard.
+
+
 def _collected_paths(root, *, reports, sibling=False):
     """Surface scan errors instead of pooling only the shards glob could read."""
     root = Path(root)
@@ -69,7 +84,7 @@ def _collected_paths(root, *, reports, sibling=False):
             try:
                 entries = os.scandir(directory)
             except FileNotFoundError:
-                if directory == start:
+                if directory == start and not os.path.lexists(directory):
                     return  # The optional tree has not been created yet.
                 raise
             with entries:
@@ -79,7 +94,7 @@ def _collected_paths(root, *, reports, sibling=False):
                     if evaluate:
                         if entry.name.endswith(".json"):
                             yield entry.path
-                    elif entry.is_dir():
+                    elif _collection_directory(entry):
                         pending.append(Path(entry.path))
         except OSError as exc:
             raise SystemExit(f"cannot scan L4 collection {directory}: {exc}") from None
@@ -88,11 +103,21 @@ def _collected_paths(root, *, reports, sibling=False):
 def _evidence_file(path):
     """Absent evidence and an inaccessible parent have different score semantics."""
     try:
-        return stat.S_ISREG(os.stat(path).st_mode)
+        mode = os.stat(path).st_mode
     except FileNotFoundError:
+        # A missing prediction is legitimate. An offline run/ or preds.json
+        # link cannot establish that the attempt produced no predictions.
+        parent = os.path.dirname(path)
+        if os.path.lexists(path):
+            raise SystemExit(f"broken L4 evidence link: {path}") from None
+        if os.path.lexists(parent) and not os.path.isdir(parent):
+            raise SystemExit(f"broken L4 directory link: {parent}") from None
         return False
     except OSError as exc:
         raise SystemExit(f"cannot inspect L4 evidence {path}: {exc}") from None
+    if not stat.S_ISREG(mode):
+        raise SystemExit(f"expected an L4 evidence file: {path}")
+    return True
 
 
 def selected_tasks(run_dir):
@@ -239,7 +264,7 @@ def load_reports(evals: str, runs: str | None = None, allow_legacy: bool = False
             print(f"skipping noncanonical evaluation: {cell_root}", file=sys.stderr)
             continue
         marker = ""
-        if os.path.exists(marker_path):
+        if _evidence_file(marker_path):
             with open(marker_path, encoding="utf-8") as marker_file:
                 marker = marker_file.read().strip()
         if marker == "pending":
@@ -276,8 +301,11 @@ def load_reports(evals: str, runs: str | None = None, allow_legacy: bool = False
         if os.path.basename(host_dir) == "eval":
             host_dir = os.path.dirname(host_dir)
         try:
-            doc = json.load(open(path))
-        except (OSError, json.JSONDecodeError):
+            with open(path, encoding="utf-8") as report:
+                doc = json.load(report)
+        except OSError as exc:
+            raise SystemExit(f"cannot read evaluation report {path}: {exc}") from None
+        except json.JSONDecodeError:
             continue
         selected, _ = selected_tasks(run_dir)
         if selected is None and not allow_legacy:

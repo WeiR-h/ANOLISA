@@ -397,3 +397,50 @@ def test_incomplete_scan_preserves_solve_rate(tmp_path, monkeypatch, denied, ope
     assert str(target) in str(stopped.value)
     assert "collection offline" in str(stopped.value)
     assert output.read_bytes() == previous
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "host2/out",
+        "host2/out/repeat-1/arm-a",
+        "host2/out/repeat-1/arm-a/run",
+        "host2/out/repeat-1/arm-a/run/preds.json",
+        "host1/eval/repeat-1-arm-a/evaluate/model.local-run.json",
+    ],
+)
+def test_lost_archive_target_preserves_solve_rate(tmp_path, monkeypatch, source):
+    root = tmp_path / "collection"
+    seed_run_tree(root, root, "current")
+    arm = root / "host2/out/repeat-1/arm-a"
+    write_json(arm / "selection.json", {"instance_ids": ["later"], "attempt_complete": True})
+    write_json(arm / "run/preds.json", [{"instance_id": "later", "model_patch": "patch"}])
+    link, archive = root / source, tmp_path / "archive"
+    link.rename(archive)
+    if sys.platform == "win32" and archive.is_dir():
+        import _winapi
+
+        _winapi.CreateJunction(str(archive), str(link))
+        backup = tmp_path / "unused"
+        backup.mkdir()
+        _winapi.CreateJunction(str(backup), str(root / "host2backup"))
+        backup.rmdir()
+    else:
+        try:
+            link.symlink_to(archive, target_is_directory=archive.is_dir())
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("file symlinks need Windows developer mode or a privilege")
+            raise
+
+    cells = solve_rate_cells(tmp_path, str(root))
+    assert cells["repeat1-arma"]["selected"] == 3
+    assert cells["repeat1-arma"]["solve_rate_pct"] is None
+    output = tmp_path / "reports/solve_rate.json"
+    previous = output.read_bytes()
+    archive.rename(tmp_path / "offline")
+    monkeypatch.setattr(sys, "argv", [str(SOLVE_RATE), "--evals", str(root), "--out", str(output)])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(SOLVE_RATE), run_name="__main__")
+    assert str(link) in str(stopped.value)
+    assert output.read_bytes() == previous
