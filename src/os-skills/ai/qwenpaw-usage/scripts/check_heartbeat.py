@@ -308,4 +308,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Keep redirected diagnostics printable without changing the log encoding.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())

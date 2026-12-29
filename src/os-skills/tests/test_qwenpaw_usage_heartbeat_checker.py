@@ -75,6 +75,31 @@ class CheckerTests(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
 
+    def test_cli_keeps_status_when_stdout_cannot_encode_workspace(self):
+        root = self.root / "巡检"
+        workspace = root / "workspaces" / "default"
+        _write(workspace / "HEARTBEAT.md", "check mail\n")
+        config = workspace / "agent.json"
+        for enabled, status, message in (
+            (True, 0, "Heartbeat is enabled"),
+            (False, 1, "heartbeat.enabled is False"),
+        ):
+            _write(config, json.dumps({"heartbeat": {"enabled": enabled}}))
+            before = config.read_bytes()
+            for encoding, name in (("ascii", r"\u5de1\u68c0"), ("utf-8", root.name)):
+                with self.subTest(enabled=enabled, encoding=encoding):
+                    env = dict(os.environ, PYTHONIOENCODING=encoding)
+                    env.pop("QWENPAW_HEARTBEAT_FILE", None)
+                    result = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--working-dir", str(root)],
+                        env=env, capture_output=True, encoding=encoding, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(result.stderr, "")
+                    self.assertIn(name, result.stdout)
+                    self.assertIn(message, result.stdout)
+                    self.assertEqual(config.read_bytes(), before)
+
     def test_cli_prefers_explicit_root_then_environment_then_legacy(self):
         default = self.root / ".qwenpaw/workspaces/default"
         legacy = self.root / ".copaw/workspaces/default"
