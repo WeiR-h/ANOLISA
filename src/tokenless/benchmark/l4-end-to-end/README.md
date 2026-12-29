@@ -499,6 +499,13 @@ Run `python -m pytest src/tokenless/benchmark/l4-end-to-end/tests -q` from the
 repository root. The checks use synthetic run trees and stub build/evaluation
 commands; they do not connect to a host, invoke Docker or call a model.
 
+In `tokenless_activation_by_host`, each Arm B evidence file counts toward
+`instances`. Only a JSON object with `"strong": true` counts toward
+`strong`. Other values, including strings and numbers, count as weak.
+Unreadable files, malformed JSON and non-object records also count as
+weak. The analyzer reports the number of these invalid files per host
+on standard error.
+
 An arm-level token-report refusal excludes the whole cell from the clean pool;
 a current report naming aggregate mismatches excludes only those instances.
 Both paired ratios and repeat comparisons honor the exclusions in

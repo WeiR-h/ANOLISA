@@ -22,6 +22,7 @@ import os
 import random
 import re
 import statistics as st
+import sys
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -415,10 +416,24 @@ def tokenless_activation(runs, hosts_map):
         fs = glob_under(
             arm_dir(runs, hosts_map, host, "b"), "run/openclaw-tokenless-evidence/*.json"
         )
-        out[host] = {
-            "instances": len(fs),
-            "strong": sum(bool(json.load(open(f)).get("strong")) for f in fs),
-        }
+        strong = invalid = 0
+        for path in fs:
+            try:
+                with open(path, encoding="utf-8") as evidence:
+                    record = json.load(evidence)
+            except (OSError, ValueError, RecursionError):
+                invalid += 1
+                continue
+            if not isinstance(record, dict):
+                invalid += 1
+            elif record.get("strong") is True:
+                strong += 1
+        if invalid:
+            print(
+                f"{host}: counted {invalid} invalid Tokenless evidence files as weak",
+                file=sys.stderr,
+            )
+        out[host] = {"instances": len(fs), "strong": strong}
     return out
 
 

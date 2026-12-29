@@ -2133,6 +2133,55 @@ def _write_report_host(host: Path, arms: str = "ab", failed: str | None = None) 
 
 
 @pytest.mark.parametrize(
+    ("extra", "invalid"),
+    [
+        (
+            [
+                b'{"strong":false}',
+                b'{"strong":"false"}',
+                b'{"strong":"true"}',
+                b'{"strong":1}',
+                b'{"strong":[true]}',
+                b'{}',
+            ],
+            0,
+        ),
+        ([b'{"strong":', b'{"strong":"\xff"}', b"null", b"[]"], 4),
+    ],
+)
+def test_report_counts_only_explicit_strong_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: list[bytes],
+    invalid: int,
+) -> None:
+    analysis = load_analysis()
+    runs = tmp_path / "runs"
+    for host in ("host1", "host2"):
+        _write_report_host(runs / host)
+    run = runs / "host1" / "out" / "repeat-1" / "arm-b" / "run"
+    for i, payload in enumerate(extra):
+        (run / "openclaw-tokenless-evidence" / f"{i}.json").write_bytes(payload)
+
+    out = tmp_path / "report.json"
+    args = ["analyze_runs", "--runs", str(runs), "-o", str(out)]
+    monkeypatch.setattr(sys, "argv", args)
+    analysis.main()
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["tokenless_activation_by_host"] == {
+        "host1": {"instances": 1 + len(extra), "strong": 1},
+        "host2": {"instances": 1, "strong": 1},
+    }
+    err = capsys.readouterr().err
+    if invalid:
+        assert f"host1: counted {invalid} invalid Tokenless evidence" in err
+        assert "host2" not in err
+    else:
+        assert "invalid Tokenless evidence" not in err
+
+
+@pytest.mark.parametrize(
     "totals",
     [
         None,
