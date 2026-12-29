@@ -1,5 +1,13 @@
 # ClawEval Runner Configuration Notes
 
+## Task helper output
+
+`scripts/prompt_task.py` and `scripts/run_task_compare.py` keep the output
+stream's encoding and replace characters it cannot represent. If the
+comparison summary cannot print both status symbols, it uses `OK` and
+`FAIL`. Use `PYTHONIOENCODING=utf-8` to capture a reply without losing
+characters when redirecting output to a file.
+
 ## OpenClaw config updates
 
 `scripts/configure_openclaw.py` rewrites `openclaw.json` atomically after

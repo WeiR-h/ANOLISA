@@ -560,7 +560,21 @@ def run_ce_runner_batch(task_ids: list[str], config: str | None = None,
     return _changed_traces(task_ids, before)
 
 
+def _status_markers() -> tuple[str, str]:
+    # Replacement alone would make success and failure look identical.
+    try:
+        "✅❌".encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except UnicodeEncodeError:
+        return "OK", "FAIL"
+    return "✅", "❌"
+
+
 def main():
+    # Keep the caller's codec, including when output goes to a legacy log.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(
         description="Run tasks in both native and ce-runner modes for comparison",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -686,11 +700,12 @@ Batch mode:
     print(f"{'='*60}")
     print(f"  Total time: {elapsed:.1f}s")
 
+    ok, failed_marker = _status_markers()
     for mode, trace_path in results.items():
         if trace_path:
-            print(f"  [{mode:10s}] ✅ {trace_path}")
+            print(f"  [{mode:10s}] {ok} {trace_path}")
         else:
-            print(f"  [{mode:10s}] ❌ No trace generated")
+            print(f"  [{mode:10s}] {failed_marker} No trace generated")
 
     if results.get("native") and results.get("ce-runner"):
         print(f"\n  You can now compare traces:")
@@ -813,9 +828,10 @@ def _run_batch_mode(args) -> None:
     print(f"\n  {'Task':<40s} {'Native':>10s} {'ce-runner':>10s}")
     print(f"  {'─'*40} {'─'*10} {'─'*10}")
 
+    ok, failed_marker = _status_markers()
     for tid in sorted(results.keys()):
-        native_ok = "✅" if results[tid].get("native") else "❌"
-        ce_ok = "✅" if results[tid].get("ce-runner") else "❌"
+        native_ok = ok if results[tid].get("native") else failed_marker
+        ce_ok = ok if results[tid].get("ce-runner") else failed_marker
         print(f"  {tid:<40s} {native_ok:>10s} {ce_ok:>10s}")
 
     if any(v.get("native") and v.get("ce-runner") for v in results.values()):

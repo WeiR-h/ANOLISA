@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -475,8 +476,9 @@ class TestPromptTaskIsolationAndUtf8:
         mock_post.assert_called_once()
         assert "19876" in mock_post.call_args.args[0]
 
+    @pytest.mark.parametrize("encoding", ["ascii", "gbk", "utf-8"])
     def test_main_forwards_resolved_config_to_configure_tools_and_gateway_helpers(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
     ) -> None:
         fake_home = tmp_path / "home"
         _set_fake_home(monkeypatch, fake_home)
@@ -521,8 +523,12 @@ class TestPromptTaskIsolationAndUtf8:
 
         mod = _load_script(monkeypatch, "prompt_task.py", "prompt_task_main_test")
         fake_ctx = MagicMock()
+        reply = "任务完成 ✅"
+        output = io.BytesIO()
+        stdout = io.TextIOWrapper(output, encoding=encoding, write_through=True)
 
         with (
+            patch.object(sys, "stdout", stdout),
             patch.object(
                 sys,
                 "argv",
@@ -544,13 +550,16 @@ class TestPromptTaskIsolationAndUtf8:
             patch.object(mod, "start_mock_services"),
             patch.object(mod, "restart_gateway", return_value=True) as mock_restart_gw,
             patch.object(mod, "_send_prompt", return_value="fake.jsonl") as mock_send,
-            patch.object(mod, "_parse_assistant_response", return_value="OK"),
+            patch.object(mod, "_parse_assistant_response", return_value=reply),
+            patch.object(mod, "kill_mcp_bridges"),
             patch.object(mod, "cleanup_config") as mock_cleanup_cfg,
             pytest.raises(SystemExit) as exc_info,
         ):
             mod.main()
 
         assert exc_info.value.code == 0
+        assert reply.encode(encoding, errors="replace") in output.getvalue().splitlines()
+        assert b"Session file: fake.jsonl" in output.getvalue()
         expected_cfg_str = str(iso_cfg)
         mock_check_gw.assert_called_once_with(expected_cfg_str)
         mock_cfg_tools.assert_called_once_with(

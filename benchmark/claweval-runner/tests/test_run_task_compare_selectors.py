@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -272,3 +273,36 @@ def test_validate_file_path_rejects_non_directory_ancestors_and_keeps_valid_path
     assert run_task_compare._validate_file_path("new_dir/out.json", label="--report") == str(
         Path("new_dir/out.json")
     )
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "gbk", "utf-8"])
+def test_single_summary_keeps_trace_on_limited_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, encoding: str
+) -> None:
+    task = tmp_path / "T001"
+    task.mkdir()
+    (task / "task.yaml").write_text("task_id: T001\n", encoding="utf-8")
+    monkeypatch.setattr(run_task_compare, "TASKS_DIR", tmp_path)
+    monkeypatch.setattr(run_task_compare, "run_native", Mock(return_value="结果.jsonl"))
+    monkeypatch.setattr(sys, "argv", ["run_task_compare.py", "T001", "--mode", "native"])
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding=encoding, write_through=True))
+
+    run_task_compare.main()
+
+    assert "结果.jsonl".encode(encoding, errors="replace") in output.getvalue()
+    assert ("✅" if encoding == "utf-8" else "OK") in output.getvalue().decode(encoding)
+
+
+def test_ascii_batch_summary_distinguishes_failed_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", ["run_task_compare.py", "--batch", "--tasks", "T001"])
+    monkeypatch.setattr(run_task_compare, "run_native_batch", Mock(return_value={"T001": "a.jsonl"}))
+    monkeypatch.setattr(run_task_compare, "run_ce_runner_batch", Mock(return_value={"T001": None}))
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="ascii", write_through=True))
+
+    with pytest.raises(SystemExit) as exc:
+        run_task_compare.main()
+
+    assert exc.value.code == 1
+    assert [b"T001", b"OK", b"FAIL"] in [line.split() for line in output.getvalue().splitlines()]

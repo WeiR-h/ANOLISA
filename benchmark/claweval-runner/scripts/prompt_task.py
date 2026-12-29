@@ -243,6 +243,11 @@ def _send_prompt(
 
 
 def main():
+    # Keep the caller's codec, including when output goes to a legacy log.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+
     parser = argparse.ArgumentParser(
         description="Send a prompt to an agent in a task environment and print the response",
     )
