@@ -13,6 +13,7 @@ from . import l4
 from .loaders import LOADERS
 from .model import ReportError, combine
 from .privacy import check_output
+from .publish import publish
 from .render import report
 from .semantic import attach
 
@@ -110,8 +111,7 @@ def generate(args):
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
                 stream.write(text.rstrip() + "\n")
             pending.append((Path(temporary), args.out / name))
-        for temporary, destination in pending:
-            os.replace(temporary, destination)
+        publish(*pending)
     finally:
         for temporary, _ in pending:
             temporary.unlink(missing_ok=True)

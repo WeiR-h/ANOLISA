@@ -35,6 +35,18 @@ Do not place the output directory inside an input run tree. Both fixed output
 filenames are checked against source JSON and model-evidence files, including
 symlink and hard-link aliases, before any write.
 
+Both destinations must be absent or point to regular files. Writers briefly
+reserve the output directory by creating a private `.reportgen.lock` directory.
+If a process is interrupted, check for an active writer before removing a
+leftover empty lock directory. A busy directory causes the command to fail
+after a short wait.
+
+If replacing the second report fails, the command restores the first report
+or removes it if it was new. If restoration fails, the error names a unique
+`.report-recovery-*` directory containing the previous report. Check that copy
+before retrying. Readers can see the two replacements separately. An abrupt
+process or system shutdown can interrupt publication.
+
 ## Accepted input contracts
 
 JSON inputs accept a single leading UTF-8 byte order mark (BOM), including
