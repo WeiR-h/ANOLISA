@@ -158,3 +158,39 @@ fn complete_benchmark_can_report_a_pass() {
     assert_eq!(data["quality_gate"], json!([]));
     assert!(report.to_markdown().contains("All checks passed"));
 }
+
+#[test]
+fn p99_targets_are_strict_before_rounding() {
+    for category in Category::ALL {
+        let limit = category.p99_budget_ms();
+        for (p99, warn) in [
+            (limit.next_down(), false),
+            (limit, true),
+            (limit.next_up(), true),
+        ] {
+            let mut measured = side(None);
+            measured.latency_ms.p99 = p99;
+            let report = report(CategoryComparison {
+                category,
+                compression_gap: None,
+                input_asymmetry: None,
+                tokenless: None,
+                headroom: Some(measured),
+            });
+            let data = report.to_json();
+            let findings = data["quality_gate"].as_array().unwrap();
+            assert_eq!(findings.len(), usize::from(warn), "{category} p99={p99}");
+            if warn {
+                assert_eq!(findings[0]["kind"], "latency_flag");
+                assert_eq!(findings[0]["p99_ms"], p99);
+                assert_eq!(findings[0]["budget_ms"], limit);
+            }
+            let marker = format!("**{limit:.3} ⚠**");
+            assert_eq!(
+                report.to_markdown().contains(&marker),
+                warn,
+                "{category} p99={p99}"
+            );
+        }
+    }
+}

@@ -34,6 +34,11 @@ const GAP_SIGNAL_PP: f64 = 15.0;
 /// Semantic score below which a side is flagged in the quality gate.
 const SEMANTIC_FLOOR: f64 = 0.85;
 
+/// The report promises p99 strictly below the limit. Compare before rounding.
+fn misses_p99_target(p99_ms: f64, limit_ms: f64) -> bool {
+    p99_ms >= limit_ms
+}
+
 /// Renders a provenance dirty flag. An unknown state is spelled out rather than
 /// shown as clean, so a report never overstates how precisely it is pinned.
 fn dirty_suffix(dirty: Option<bool>) -> &'static str {
@@ -304,7 +309,7 @@ impl Report {
     /// * `l1_candidate` — tokenless trails headroom on compression by more
     ///   than 15pp in a category (candidate for L1 deep-dive);
     /// * `semantic_flag` — a side's S dropped below 0.85;
-    /// * `latency_flag` — a side's p99 exceeded the category budget.
+    /// * `latency_flag` — a side's p99 reached or exceeded the category limit.
     pub fn quality_gate(&self) -> Vec<Value> {
         self.assess_quality_gate().findings
     }
@@ -359,7 +364,7 @@ impl Report {
                     assessment.findings.push(finding);
                 }
                 let budget = cat.category.p99_budget_ms();
-                if agg.latency_ms.p99 > budget {
+                if misses_p99_target(agg.latency_ms.p99, budget) {
                     assessment.findings.push(json!({
                         "kind": "latency_flag",
                         "category": cat.category.name(),
@@ -514,11 +519,12 @@ impl Report {
                                     "None".to_string()
                                 }
                             });
-                        let p99 = if a.latency_ms.p99 > cat.category.p99_budget_ms() {
-                            format!("**{:.3} ⚠**", a.latency_ms.p99)
-                        } else {
-                            format!("{:.3}", a.latency_ms.p99)
-                        };
+                        let p99 =
+                            if misses_p99_target(a.latency_ms.p99, cat.category.p99_budget_ms()) {
+                                format!("**{:.3} ⚠**", a.latency_ms.p99)
+                            } else {
+                                format!("{:.3}", a.latency_ms.p99)
+                            };
                         md.push_str(&format!(
                             "| {} | {} | {:.1}% ± [{:.1}%, {:.1}%] (N={}, reps={}) | {:.0} | {:.1}% [{:.1}%, {:.1}%] | {} | {} | {:.3} | {:.3} | {} | {} |\n",
                             cat.category.name(),

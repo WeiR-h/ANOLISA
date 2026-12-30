@@ -99,7 +99,9 @@ degradation in the report:
 
 * tokenless trailing headroom by **> 15pp** compression in a category ⇒ L1 candidate signal
 * semantic score **S < 0.85** ⇒ flagged
-* p99 over budget ⇒ flagged (json < 2 ms, code < 5 ms, command/grep/diff < 10 ms, each on its own basis)
+* p99 at or above the limit ⇒ flagged (json < 2 ms, code < 5 ms, command/grep/diff < 10 ms, each on its own basis).
+  The check uses the unrounded value. For example, JSON p99 values of 1.9999 ms
+  and 2 ms both display as 2.000 ms, but only the second triggers a warning.
 
 The Markdown report shows evaluated and unavailable counts for each check.
 A paired gap uses one measurement per category. Semantic score and p99 latency
