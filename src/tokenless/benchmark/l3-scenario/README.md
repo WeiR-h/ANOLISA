@@ -251,7 +251,12 @@ one-sided run and the report records the degradation rather than aborting.
 
 `L3_NO_PROBE` and `L3_REPORT_DIR` are accepted as equivalents to `--no-probe` and
 `--report-dir`, so scripts can set them in the environment. An explicit flag wins
-over the variable. An unrecognised flag is an error rather than being ignored: a
-silently dropped `--no-probe` would send probe requests the caller asked to skip.
+over the variable. Both `--report-dir` and `L3_REPORT_DIR` accept native
+filesystem paths, including non-UTF-8 names on Unix. An empty report path is
+an error. Use `--report-dir .` to write to the working directory. If neither
+path is set, the driver writes to the crate's `reports/` directory.
+
+An unrecognised flag is an error. Silently dropping `--no-probe` would send
+probe requests the caller asked to skip.
 
 Reports are run/machine-specific artifacts and stay out of git.

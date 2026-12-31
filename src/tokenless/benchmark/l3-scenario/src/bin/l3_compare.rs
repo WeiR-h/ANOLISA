@@ -16,6 +16,7 @@
 //! and writes `report.json` plus a Markdown summary.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -34,7 +35,8 @@ use tokenless_l3_bench::l3::{
 ///
 /// The environment variables `L3_REPORT_DIR` and `L3_NO_PROBE` remain accepted
 /// as fallbacks so existing remote scripts keep working; an explicit flag wins
-/// over the variable.
+/// over the variable. Report paths need not be UTF-8. Use `.` for the
+/// working directory, since an empty report path is an error.
 struct Options {
     no_probe: bool,
     tokenless_only: bool,
@@ -56,9 +58,9 @@ fn parse_args() -> Result<Options> {
         recovery: false,
         report_dir: None,
     };
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
+        match arg.to_str().context("expected a UTF-8 option name")? {
             "--no-probe" => opts.no_probe = true,
             "--tokenless-only" => opts.tokenless_only = true,
             "--recovery" => opts.recovery = true,
@@ -79,7 +81,7 @@ fn main() -> Result<()> {
     let opts = parse_args()?;
     let report_dir = match opts.report_dir {
         Some(dir) => dir,
-        None => report_dir()?,
+        None => report_dir(std::env::var_os("L3_REPORT_DIR"))?,
     };
     let assets = assets_root();
     let scenarios =
@@ -728,11 +730,29 @@ fn assets_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")
 }
 
-/// Report directory, overridable so a caller can keep artifacts elsewhere.
-fn report_dir() -> Result<PathBuf> {
-    if let Ok(value) = std::env::var("L3_REPORT_DIR") {
+/// A non-Unicode environment value is still a path. Only an absent value
+/// permits writing to the default reports directory.
+fn report_dir(fallback: Option<OsString>) -> Result<PathBuf> {
+    if let Some(value) = fallback {
         anyhow::ensure!(!value.is_empty(), "L3_REPORT_DIR must not be empty");
         return Ok(PathBuf::from(value));
     }
     Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("reports"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn native_environment_path_is_distinct_from_an_unset_variable() {
+        let native = OsString::from_vec(b"reports-\xff".to_vec());
+        let expected = PathBuf::from(native.clone());
+        assert_eq!(report_dir(Some(native)).unwrap(), expected);
+        assert_eq!(
+            report_dir(None).unwrap(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("reports")
+        );
+    }
 }

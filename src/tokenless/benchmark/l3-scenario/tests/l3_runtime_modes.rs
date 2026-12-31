@@ -4,45 +4,6 @@
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn test_directory(label: &str) -> TestDirectory {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("l3-{label}-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
-    TestDirectory(root)
-}
-
-#[test]
-fn empty_report_dirs_do_not_overwrite_existing_report() {
-    let directory = test_directory("empty-report");
-    let prior = directory.0.join("report.json");
-    let original = "prior scenario report";
-    std::fs::write(&prior, original).unwrap();
-
-    for (args, setting) in [
-        (&["--report-dir", ""][..], "--report-dir"),
-        (&[][..], "L3_REPORT_DIR"),
-    ] {
-        let outcome = Command::new(env!("CARGO_BIN_EXE_l3_compare"))
-            .args(["--tokenless-only", "--no-probe"])
-            .args(args)
-            .env("L3_REPORT_DIR", "")
-            .current_dir(&directory.0)
-            .output()
-            .unwrap();
-        assert!(!outcome.status.success());
-        let stderr = String::from_utf8_lossy(&outcome.stderr);
-        assert!(
-            stderr.contains(&format!("{setting} must not be empty")),
-            "{stderr}"
-        );
-        assert_eq!(std::fs::read_to_string(&prior).unwrap(), original);
-    }
-    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
-}
-
 #[test]
 fn independent_runtime_modes_keep_comparison_and_semantic_unmeasured() {
     let directory = test_directory("runtime");
@@ -53,11 +14,20 @@ fn independent_runtime_modes_keep_comparison_and_semantic_unmeasured() {
     .unwrap();
     for recovery in [false, true] {
         let output = root.join(if recovery { "recovery" } else { "no-recovery" });
+        // Exercise a native path in the existing replay without another corpus run.
+        #[cfg(unix)]
+        let output = if recovery {
+            use std::os::unix::ffi::OsStrExt;
+            output.join(std::ffi::OsStr::from_bytes(b"run-\xfe"))
+        } else {
+            output
+        };
         let mut command = Command::new(env!("CARGO_BIN_EXE_l3_compare"));
         command
             .args(["--tokenless-only", "--no-probe", "--report-dir"])
             .arg(&output)
             .env("HEADROOM_PYTHON", "/fixture/comparator-must-not-be-started")
+            // A valid explicit path must win even when the fallback is empty.
             .env("L3_REPORT_DIR", "")
             .env_remove("DASHSCOPE_API_KEY");
         if recovery {
@@ -180,9 +150,64 @@ fn independent_runtime_modes_keep_comparison_and_semantic_unmeasured() {
         } else {
             "Tokenless mode: no-recovery"
         }));
-        assert!(output.join("TOKENLESS_L3_REPORT.md").exists());
+        assert!(output.join("TOKENLESS_L3_REPORT.md").is_file());
         assert!(!output.join("L3_SCENARIO_COMPARISON_REPORT.md").exists());
     }
+}
+
+#[test]
+fn empty_report_dirs_do_not_overwrite_existing_report() {
+    let directory = test_directory("empty-report");
+    let prior = directory.0.join("report.json");
+    let original = "prior scenario report";
+    std::fs::write(&prior, original).unwrap();
+
+    for (args, setting) in [
+        (&["--report-dir", ""][..], "--report-dir"),
+        (&[][..], "L3_REPORT_DIR"),
+    ] {
+        let outcome = Command::new(env!("CARGO_BIN_EXE_l3_compare"))
+            .args(["--tokenless-only", "--no-probe"])
+            .args(args)
+            .env("L3_REPORT_DIR", "")
+            .current_dir(&directory.0)
+            .output()
+            .unwrap();
+        assert!(!outcome.status.success());
+        let stderr = String::from_utf8_lossy(&outcome.stderr);
+        assert!(
+            stderr.contains(&format!("{setting} must not be empty")),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read_to_string(&prior).unwrap(), original);
+    }
+    assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_unicode_option_name_is_an_argument_error() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let outcome = Command::new(env!("CARGO_BIN_EXE_l3_compare"))
+        .args(["--tokenless-only", "--no-probe"])
+        .arg(std::ffi::OsStr::from_bytes(b"--\xff"))
+        .env("L3_REPORT_DIR", "")
+        .output()
+        .unwrap();
+    assert_eq!(outcome.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&outcome.stderr);
+    assert!(stderr.contains("UTF-8 option name"), "{stderr}");
+}
+
+fn test_directory(label: &str) -> TestDirectory {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("l3-{label}-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    TestDirectory(root)
 }
 
 struct TestDirectory(std::path::PathBuf);
