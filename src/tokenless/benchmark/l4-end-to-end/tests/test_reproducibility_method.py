@@ -88,3 +88,55 @@ def test_summary_records_effective_temperature():
         line for line in source.splitlines() if line.startswith('note "sweep repeat=')
     )
     assert "temperature=${L4_TEMPERATURE:-0}" in header
+
+
+@pytest.mark.parametrize("filename", ["report.json", "selection.json"])
+def test_read_error_preserves_previous_report(tmp_path, filename):
+    host = tmp_path / "host1"
+    for repeat in (1, 2):
+        write_repeat(host, repeat, [("a", "0")])
+    second = host / "out/repeat-2"
+    arm = second / "arm-a"
+    # A flagged arm with an exclusion consults the publication status.
+    (second / "sweep-summary.txt").write_text(
+        "[sweep] sweep repeat=2 arms=a instances=2 temperature=0\n"
+        "[sweep] --- arm a config=test flags=none port=direct\n"
+        "[sweep] token-report instance exclusions "
+        "(per-turn vs aggregate mismatch): excluded\n"
+        "[sweep] arms whose evidence did not hold: a\n",
+        encoding="utf-8",
+    )
+    (arm / "run/results/case.json").write_text(
+        '{"instance_id":"case","success":false,"patch_produced":true}'
+    )
+    output = tmp_path / "report.json"
+    command = [
+        sys.executable,
+        str(SCRIPT),
+        "--runs",
+        str(tmp_path),
+        "--repeats",
+        "1,2",
+        "--out",
+        str(output),
+    ]
+    # Missing selection.json is valid for older runs.
+    subprocess.run(command, check=True, timeout=15)
+    original = output.read_bytes()
+    assert json.loads(original)["by_arm"]["a"]["verdict_flips"] == 1
+
+    # A directory reliably fails to open as a file even when running as root.
+    target = arm / filename
+    target.unlink(missing_ok=True)
+    target.mkdir()
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 1
+    assert filename in result.stderr and "repeat-2" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert output.read_bytes() == original
+
+    if filename == "report.json":
+        target.rmdir()
+        subprocess.run(command, check=True, timeout=15)
+        report = json.loads(output.read_bytes())
+        assert report["repeats_present_by_arm_host"]["a"]["host1"] == [1]

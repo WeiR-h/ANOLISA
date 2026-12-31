@@ -61,9 +61,9 @@ def hosts(runs):
 def publication_failed(base):
     # Older runners logged exclusions before mv. A second collect keeps a
     # destination-only report, so its presence cannot prove publication.
-    selection = f"{base}/selection.json"
-    if os.path.exists(selection):
-        ok, attempt = _load_json_file(selection)
+    selection = _load_json_file(f"{base}/selection.json", optional=True)
+    if selection is not None:
+        ok, attempt = selection
         if not ok or not isinstance(attempt, dict):
             return True
         if "attempt_complete" in attempt or "attempt_exit" in attempt:
@@ -75,13 +75,23 @@ def publication_failed(base):
     return bool(glob.glob(f"{glob.escape(base)}/.token-report.*"))
 
 
-def _load_json_file(path):
-    """Read one JSON document, reporting deep or oversized input as unreadable."""
+def _load_json_file(path, *, optional=False):
+    """Return None for absent optional files and (False, None) for bad JSON."""
     try:
-        with open(path, encoding="utf-8") as stream:
+        try:
+            stream = open(path, encoding="utf-8")
+        except FileNotFoundError:
+            if optional:
+                return None
+            raise
+        with stream:
             return True, json.load(stream)
-    except (OSError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return False, None
+    except OSError as error:
+        raise SystemExit(
+            f"cannot read L4 evidence {path}: {error.strerror or error}"
+        ) from error
 
 
 def read_cell(runs, hdir, repeat, arm):
@@ -137,10 +147,10 @@ def read_cell(runs, hdir, repeat, arm):
     base = f"{runs}/{hdir}/out/repeat-{repeat}/arm-{arm}"
     if flagged and publication_failed(base):
         return None
-    rep_path = f"{base}/report.json"
-    if not os.path.exists(rep_path):
+    loaded = _load_json_file(f"{base}/report.json", optional=True)
+    if loaded is None:
         return None
-    ok, report = _load_json_file(rep_path)
+    ok, report = loaded
     if not ok or not isinstance(report, dict):
         return None
     excluded.update(disputed_instances(report))
